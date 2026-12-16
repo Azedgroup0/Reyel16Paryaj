@@ -66,6 +66,12 @@ export type PosDepositReceipt = {
   replayed: boolean;
 };
 
+/** Reçu d'un retrait payé au guichet (V2-H12, 2e partie b) : jamais le code, la pièce ni le solde du client. */
+export type PosWithdrawalReceipt = Omit<PosDepositReceipt, 'type'> & {
+  type: 'withdrawal';
+  withdrawal_reference: string;
+};
+
 /** Retrait lu au guichet (V2-H12, spec § 2.5) : ce que le caissier compare à la pièce présentée. */
 export type PosWithdrawalCheck = {
   reference: string;
@@ -201,6 +207,19 @@ export function useWithdrawalCodeLookup(outletId: string, registerId: string) {
   return useMutation({
     mutationFn: async (code: string) =>
       (await api<Envelope<PosWithdrawalCheck>>(`${registerPath(outletId, registerId)}/withdrawal-codes/lookup`, { method: 'POST', body: { code } })).data,
+  });
+}
+
+/**
+ * Paiement d'un retrait (V2-H12, 2e partie b) : code + 4 derniers caractères de la pièce. Le montant vient de la demande
+ * du joueur, jamais du guichet. Une clé d'idempotence par intention, gardée tant que l'issue n'est pas connue.
+ */
+export function usePayWithdrawal(outletId: string, registerId: string) {
+  return useMutation({
+    mutationFn: async (input: { code: string; idLast4: string; idempotencyKey: string }) =>
+      (await api<Envelope<PosWithdrawalReceipt>>(`${registerPath(outletId, registerId)}/withdrawals`, {
+        method: 'POST', body: { code: input.code, id_last4: input.idLast4 }, idempotencyKey: input.idempotencyKey,
+      })).data,
   });
 }
 

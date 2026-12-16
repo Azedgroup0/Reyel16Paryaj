@@ -1,24 +1,40 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { newIdempotencyKey } from '../../../shared/api/client';
+import { ApiError, newIdempotencyKey } from '../../../shared/api/client';
 import { Alert } from '../../../shared/components/Alert';
 import { Button } from '../../../shared/components/Button';
 import { Spinner } from '../../../shared/components/Spinner';
+import { TextField } from '../../../shared/components/TextField';
 import { formatMoney } from '../../../shared/format/money';
 import {
-  canOperate, useCurrentSession, useRequestWithdrawalApproval, useWithdrawalApprovalState, useWithdrawalCodeLookup,
-  type PosMyRegister, type PosOutlet, type PosWithdrawalApprovalState, type PosWithdrawalCheck,
+  canOperate, useCurrentSession, usePayWithdrawal, useRequestWithdrawalApproval, useWithdrawalApprovalState, useWithdrawalCodeLookup,
+  type PosMyRegister, type PosOutlet, type PosWithdrawalApprovalState, type PosWithdrawalCheck, type PosWithdrawalReceipt,
 } from '../api/pos';
 import { NumericKeypad } from '../components/NumericKeypad';
 import { PosErrorAlert } from '../components/PosErrorAlert';
 import { RegisterBanner } from '../components/RegisterBanner';
-import type { PosMessages } from '../errors';
+import { outcomeUnknown, type PosMessages } from '../errors';
+import { WithdrawalReceiptDoc } from '../print/PosPrintDocs';
+import { PrintButton, PrintHint } from '../print/PrintSheet';
+import { paperForProfile } from '../print/printing';
 import { RegisterGate } from './PosRegisterPage';
 
 const CODE_LENGTH = 10;
 
 /** Messages propres au retrait (le même code d'erreur n'a pas le même sens qu'au dépôt). */
 const WITHDRAWAL_MESSAGES: PosMessages = {
+  withdrawal_code_unusable: {
+    title: 'Retrait plus valable',
+    text: 'Ce retrait a été payé, a expiré ou a été annulé entre-temps : ne remettez rien. Lisez à nouveau le code avec le client.',
+  },
+  withdrawal_approval_required: {
+    title: 'Validation de l’Admin PDV nécessaire',
+    text: 'Ce retrait doit d’abord être validé par l’Admin du point de vente.',
+  },
+  withdrawal_payer_is_approver: {
+    title: 'Paiement par un autre caissier',
+    text: 'Vous avez validé ce retrait : un autre caissier doit le payer.',
+  },
   customer_unavailable: {
     title: 'Retrait impossible au guichet',
     text: 'Ce retrait ne peut pas être payé au guichet. Le client doit se renseigner depuis son compte.',
@@ -40,8 +56,8 @@ function birthDate(value: string | null): string {
 /**
  * Retrait en point de vente (V2-H12, spec § 2.5) : le client dicte son code, le caissier voit ce qu'il doit vérifier sur
  * la pièce présentée (nom complet, date de naissance, type de pièce validé au KYC) et le montant fixé par la demande.
- * Le paiement (4 derniers caractères de la pièce, sortie des espèces, reçu) arrive avec la suite de V2-H12 ; rien
- * n'est payé ni débité ici.
+ * Paiement (V2-H12, 2e partie b) : 4 derniers caractères de la pièce, confirmation, espèces remises et reçu. Le serveur
+ * revérifie tout (code, expiration, validation de l'Admin, espèces) ; aucun débit du joueur, déjà fait à sa demande.
  */
 export function PosWithdrawalPage() {
   return <RegisterGate>{(outlet, register) => <WithdrawalScreen outlet={outlet} register={register} />}</RegisterGate>;
@@ -73,42 +89,124 @@ function WithdrawalScreen({ outlet, register }: { outlet: PosOutlet; register: P
   );
 }
 
+type Step = 'code' | 'check' | 'confirm' | 'receipt';
+
+/** Erreurs du paiement qui obligent à relire un code (payé, expiré ou annulé entre-temps, ou code refusé). */
+const NEEDS_NEW_CODE = ['withdrawal_code_invalid', 'withdrawal_code_unusable', 'withdrawal_codes_locked', 'customer_unavailable'];
+
+/** 4 derniers caractères de la pièce : chiffres ou lettres (un passeport en contient), en majuscules. */
+const cleanLast4 = (value: string) => value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 4);
+
 function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; register: PosMyRegister; back: string }) {
   const lookup = useWithdrawalCodeLookup(outlet.id, register.id);
+  const pay = usePayWithdrawal(outlet.id, register.id);
+  const [step, setStep] = useState<Step>('code');
   const [code, setCode] = useState('');
   const [check, setCheck] = useState<PosWithdrawalCheck | null>(null);
+  const [last4, setLast4] = useState('');
+  const [approved, setApproved] = useState(false);
+  const [receipt, setReceipt] = useState<PosWithdrawalReceipt | null>(null);
+  const [codeError, setCodeError] = useState<unknown>(null);
+  // Dernier envoi sans issue connue : seul « Réessayer » (même clé) est proposé.
+  const [uncertain, setUncertain] = useState(false);
+  const key = useRef<string>(newIdempotencyKey());
+  const sending = useRef(false);
 
   function read() {
     if (lookup.isPending || code.length !== CODE_LENGTH) return;
-    lookup.mutate(code, { onSuccess: setCheck });
+    setCodeError(null);
+    lookup.mutate(code, { onSuccess: (c) => { setCheck(c); setStep('check'); } });
   }
 
-  function restart() {
-    setCode(''); setCheck(null); lookup.reset();
+  function restart(error: unknown = null) {
+    setStep('code'); setCode(''); setCheck(null); setLast4(''); setApproved(false); setReceipt(null);
+    setCodeError(error); setUncertain(false);
+    lookup.reset(); pay.reset();
+    key.current = newIdempotencyKey();
   }
 
-  if (!check) {
+  function confirmPayment() {
+    if (!check || sending.current) return;
+    sending.current = true;
+    pay.mutate({ code, idLast4: last4, idempotencyKey: key.current }, {
+      onSuccess: (r) => { setUncertain(false); setReceipt(r); setStep('receipt'); },
+      onError: (e) => {
+        if (e instanceof ApiError && NEEDS_NEW_CODE.includes(e.code)) return restart(e);
+        if (outcomeUnknown(e)) { setUncertain(true); return; }
+        setUncertain(false);
+        key.current = newIdempotencyKey();
+        if (e instanceof ApiError && e.code === 'withdrawal_approval_required') setStep('check');
+      },
+      onSettled: () => { sending.current = false; },
+    });
+  }
+
+  if (step === 'code' || !check) {
     return (
       <section className="pos-panel stack" aria-label="Code de retrait">
         <h2>Code de retrait du client</h2>
         <p className="muted">Le client a reçu ce code dans son compte en demandant son retrait. Le code seul ne suffit pas : il doit aussi présenter sa pièce d’identité.</p>
         <p className="pos-amount"><output aria-label="Code saisi">{groupCode(code)}</output></p>
         <NumericKeypad value={code} onChange={setCode} maxLength={CODE_LENGTH} label="Code de retrait" leadingZeros disabled={lookup.isPending} />
-        <PosErrorAlert error={lookup.error} messages={WITHDRAWAL_MESSAGES} />
+        <PosErrorAlert error={codeError ?? lookup.error} messages={WITHDRAWAL_MESSAGES} />
         <Button className="pos-big" block loading={lookup.isPending} disabled={code.length !== CODE_LENGTH} onClick={read}>Lire le code</Button>
         <Link to={back} className="pos-back">Retour à la caisse</Link>
       </section>
     );
   }
 
+  const amount = formatMoney({ minor: check.amount_minor, currency: check.currency });
+
+  if (step === 'receipt' && receipt) {
+    return (
+      <section className="pos-panel stack" aria-label="Reçu du retrait">
+        <Alert tone="success" title="Retrait payé">Remettez {amount} au client.</Alert>
+        <dl className="pos-summary pos-receipt">
+          <dt>Référence</dt><dd><code>{receipt.reference}</code></dd>
+          <dt>Retrait</dt><dd><code>{receipt.withdrawal_reference}</code></dd>
+          <dt>Date</dt><dd>{new Date(receipt.created_at).toLocaleString('fr-FR')}</dd>
+          <dt>Point de vente</dt><dd>{receipt.outlet.name} ({receipt.outlet.code})</dd>
+          <dt>Caisse</dt><dd>{receipt.register.code}</dd>
+          <dt>Caissier</dt><dd>{receipt.cashier.name}</dd>
+          <dt>Client</dt><dd>{receipt.customer.display_name} · {receipt.customer.phone_masked}</dd>
+          <dt>Montant remis</dt><dd className="pos-strong">{formatMoney({ minor: receipt.amount_minor, currency: receipt.currency })}</dd>
+        </dl>
+        <PrintButton label="Imprimer le reçu" block format={paperForProfile(register.print_profile)}
+          render={() => <WithdrawalReceiptDoc format={paperForProfile(register.print_profile)} receipt={receipt} />} />
+        <PrintHint />
+        <Button className="pos-big" block onClick={() => restart()}>Nouveau retrait</Button>
+        <Link to={back} className="pos-back">Retour à la caisse</Link>
+      </section>
+    );
+  }
+
+  if (step === 'confirm') {
+    return (
+      <section className="pos-panel stack" aria-label="Confirmation du paiement">
+        <h2>Remettez {amount} au client</h2>
+        <dl className="pos-summary">
+          <dt>Client</dt><dd className="pos-strong">{check.customer.full_name}</dd>
+          <dt>Pièce vérifiée</dt><dd>{check.document.label} · fin <code>{last4}</code></dd>
+          <dt>Montant</dt><dd className="pos-strong">{amount}</dd>
+          <dt>Caisse</dt><dd>{register.code} · {outlet.name}</dd>
+        </dl>
+        <PosErrorAlert error={pay.error} messages={WITHDRAWAL_MESSAGES} />
+        {uncertain && <p className="muted small">Le paiement est peut-être déjà enregistré. Réessayez : il ne sera pas compté deux fois, et le reçu s’affichera s’il est enregistré.</p>}
+        <Button className="pos-big" block loading={pay.isPending} onClick={confirmPayment}>{uncertain ? 'Réessayer le paiement' : 'Confirmer le paiement'}</Button>
+        <Button variant="ghost" block disabled={pay.isPending || uncertain} onClick={() => { pay.reset(); setStep('check'); }}>Retour</Button>
+      </section>
+    );
+  }
+
   const expires = new Date(check.expires_at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+  const canPay = last4.length === 4 && (!check.approval_required || approved);
 
   return (
     <section className="pos-panel stack" aria-label="Vérification du retrait">
       <h2>Vérifiez la pièce d’identité</h2>
       <p className="pos-customer">
         <span>Montant à remettre</span>
-        <strong>{formatMoney({ minor: check.amount_minor, currency: check.currency })}</strong>
+        <strong>{amount}</strong>
       </p>
       <dl className="pos-summary">
         <dt>Nom complet</dt><dd className="pos-strong">{check.customer.full_name}</dd>
@@ -121,11 +219,22 @@ function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; registe
         <p>La pièce présentée doit être une « {check.document.label} », au même nom et à la même date de naissance, et la photo doit correspondre à la personne. Sinon, ne payez pas.</p>
       </Alert>
       {check.approval_required && (
-        <ApprovalPanel outletId={outlet.id} registerId={register.id} code={code} initial={check.approval} />
+        <ApprovalPanel outletId={outlet.id} registerId={register.id} code={code} initial={check.approval} onApprovedChange={setApproved} />
       )}
-      <Button className="pos-big" block disabled aria-describedby="pos-withdrawal-soon">Payer le retrait</Button>
-      <p id="pos-withdrawal-soon" className="muted small">Disponible prochainement : le paiement au guichet arrive avec la suite du retrait en point de vente.</p>
-      <Button variant="secondary" className="pos-big" block onClick={restart}>Lire un autre code</Button>
+      <TextField
+        label="4 derniers caractères du numéro de la pièce"
+        hint="Chiffres ou lettres, lus sur la pièce présentée. Le numéro complet n’est jamais demandé."
+        name="id_last4"
+        autoComplete="off"
+        autoCapitalize="characters"
+        spellCheck={false}
+        maxLength={4}
+        value={last4}
+        onChange={(e) => setLast4(cleanLast4(e.target.value))}
+      />
+      <Button className="pos-big" block disabled={!canPay}
+        onClick={() => { key.current = newIdempotencyKey(); pay.reset(); setUncertain(false); setStep('confirm'); }}>Payer le retrait</Button>
+      <Button variant="secondary" className="pos-big" block onClick={() => restart()}>Lire un autre code</Button>
       <Link to={back} className="pos-back">Retour à la caisse</Link>
     </section>
   );
@@ -137,8 +246,10 @@ const clock = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR', { hour:
  * Validation de l'Admin du PDV (V2-H12, spec § 2.4) : le caissier demande, puis l'écran suit la décision tout seul
  * (toutes les 15 s tant qu'elle attend). Le serveur décide de tout ; le paiement revérifiera la validation.
  */
-function ApprovalPanel({ outletId, registerId, code, initial }: {
+function ApprovalPanel({ outletId, registerId, code, initial, onApprovedChange }: {
   outletId: string; registerId: string; code: string; initial: PosWithdrawalApprovalState | null;
+  /** Validée et toujours valable : le bouton « Payer » s'active (le serveur revérifie au paiement). */
+  onApprovedChange: (approved: boolean) => void;
 }) {
   const request = useRequestWithdrawalApproval(outletId, registerId);
   const [approvalId, setApprovalId] = useState<string | null>(initial?.id ?? null);
@@ -148,6 +259,8 @@ function ApprovalPanel({ outletId, registerId, code, initial }: {
   const current = state.data ?? (request.data?.id === approvalId ? request.data : null) ?? (initial?.id === approvalId ? initial : null);
   // Payé, expiré ou annulé depuis la demande : rien à attendre ni à redemander.
   const expired = current?.still_valid === false;
+  const approved = !expired && current?.status === 'approved';
+  useEffect(() => { onApprovedChange(approved); }, [approved, onApprovedChange]);
 
   function ask() {
     if (request.isPending) return;

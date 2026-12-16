@@ -1,5 +1,5 @@
 import { formatMoney } from '../../../shared/format/money';
-import type { PosDepositReceipt } from '../api/pos';
+import type { PosDepositReceipt, PosWithdrawalReceipt } from '../api/pos';
 import { PrintDoc, PrintHeader, PrintRow } from './PrintSheet';
 import { LINE_CHARS, PAPER_LABELS, haitiDateTime, type PaperFormat } from './printing';
 
@@ -21,6 +21,29 @@ export function DepositReceiptDoc({ format, receipt }: { format: PaperFormat; re
         <PrintRow label="Montant"><span className="pr-amount">{formatMoney({ minor: receipt.amount_minor, currency: receipt.currency })}</span></PrintRow>
       </dl>
       <p className="pr-foot">Montant crédité sur le compte du client. Gardez ce reçu.</p>
+    </PrintDoc>
+  );
+}
+
+/**
+ * Reçu de retrait imprimé (V2-H12, 2e partie b) : référence de l'opération et du retrait, date d'Haïti, PDV, caisse,
+ * caissier, client masqué, montant remis ; jamais le code, la pièce ni le solde.
+ */
+export function WithdrawalReceiptDoc({ format, receipt }: { format: PaperFormat; receipt: PosWithdrawalReceipt }) {
+  return (
+    <PrintDoc format={format}>
+      <PrintHeader format={format} title="Reçu de retrait" />
+      <dl className="pr-rows">
+        <PrintRow label="Référence"><span className="pr-mono">{receipt.reference}</span></PrintRow>
+        <PrintRow label="Retrait"><span className="pr-mono">{receipt.withdrawal_reference}</span></PrintRow>
+        <PrintRow label="Date">{haitiDateTime(receipt.created_at)}</PrintRow>
+        <PrintRow label="Point de vente">{receipt.outlet.name} ({receipt.outlet.code})</PrintRow>
+        <PrintRow label="Caisse">{receipt.register.code}</PrintRow>
+        <PrintRow label="Caissier">{receipt.cashier.name}</PrintRow>
+        <PrintRow label="Client">{receipt.customer.display_name} · {receipt.customer.phone_masked}</PrintRow>
+        <PrintRow label="Montant remis"><span className="pr-amount">{formatMoney({ minor: receipt.amount_minor, currency: receipt.currency })}</span></PrintRow>
+      </dl>
+      <p className="pr-foot">Montant remis en espèces au client. Gardez ce reçu.</p>
     </PrintDoc>
   );
 }

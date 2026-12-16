@@ -508,8 +508,10 @@ describe('retrait au guichet (lecture du code)', () => {
     const count = reads().length;
     await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
     expect(reads()).toHaveLength(count);
-    // Le paiement reste désactivé jusqu'au circuit de paiement.
+    // Validé : le paiement s'ouvre dès que les 4 caractères de la pièce sont saisis.
     expect(screen.getByRole('button', { name: 'Payer le retrait' })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    expect(screen.getByRole('button', { name: 'Payer le retrait' })).toBeEnabled();
     vi.useRealTimers();
   });
 
@@ -774,5 +776,112 @@ describe('messages du guichet', () => {
     await screen.findByRole('group', { name: 'Fonds d’ouverture' });
     await userEvent.keyboard('75');
     await waitFor(() => expect(text(screen.getByLabelText('Fonds d’ouverture', { selector: 'output' }))).toContain('75,00'));
+  });
+});
+
+describe('retrait au guichet (paiement)', () => {
+  const withdrawalRegister = () => register({ operations: ['deposit', 'withdrawal', 'view'] });
+  const check = (extra: Record<string, unknown> = {}) => ({
+    reference: 'pay_01abc', amount_minor: 150_000, currency: 'HTG',
+    customer: { full_name: 'Marie Dupont', birth_date: '1990-01-31' },
+    document: { type: 'passport', label: 'Passeport' },
+    expires_at: '2026-12-16T14:00:00+00:00', approval_required: false, approval: null, ...extra,
+  });
+  const paid = { ...receipt, type: 'withdrawal', withdrawal_reference: 'pay_01abc', amount_minor: 150_000 };
+  const lookupOk = { [`POST ${R}/withdrawal-codes/lookup`]: { status: 200, body: { data: check() } } };
+
+  async function upToCheck() {
+    await keypad('Code de retrait', '0123456789');
+    await userEvent.click(screen.getByRole('button', { name: 'Lire le code' }));
+    await screen.findByRole('region', { name: 'Vérification du retrait' });
+  }
+
+  it('paie avec les 4 derniers caractères de la pièce, puis montre le reçu', async () => {
+    const fetchMock = mockApi({ ...base({ register: withdrawalRegister() }), ...lookupOk,
+      [`POST ${R}/withdrawals`]: { status: 201, body: { data: paid } } });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+
+    const pay = screen.getByRole('button', { name: 'Payer le retrait' });
+    expect(pay).toBeDisabled();
+    // Chiffres ou lettres, en majuscules ; le reste est ignoré.
+    const field = screen.getByLabelText('4 derniers caractères du numéro de la pièce');
+    await userEvent.type(field, 'a-b1 2');
+    expect(field).toHaveValue('AB12');
+    await userEvent.click(pay);
+
+    const confirm = await screen.findByRole('region', { name: 'Confirmation du paiement' });
+    expect(text(confirm)).toContain('Remettez 1 500,00');
+    expect(text(confirm)).toContain('Passeport · fin AB12');
+    expect(posts(fetchMock, '/withdrawals')).toHaveLength(0); // rien n'est payé avant la confirmation
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Confirmer le paiement' }));
+
+    const done = await screen.findByRole('region', { name: 'Reçu du retrait' });
+    expect(within(done).getByText('Retrait payé')).toBeInTheDocument();
+    expect(within(done).getByText('pay_01abc')).toBeInTheDocument();
+    expect(within(done).getByRole('button', { name: 'Imprimer le reçu' })).toBeInTheDocument();
+    const [post] = posts(fetchMock, '/withdrawals');
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ code: '0123456789', id_last4: 'AB12' });
+    expect((post[1]!.headers as Record<string, string>)['Idempotency-Key']).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Nouveau retrait' }));
+    expect(text(await screen.findByLabelText('Code saisi', { selector: 'output' }))).toBe('··· ··· ····');
+  });
+
+  it('au-delà du seuil, pas de paiement sans validation, même avec la pièce saisie', async () => {
+    mockApi({ ...base({ register: withdrawalRegister() }),
+      [`POST ${R}/withdrawal-codes/lookup`]: { status: 200, body: { data: check({ approval_required: true }) } } });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    expect(screen.getByRole('button', { name: 'Payer le retrait' })).toBeDisabled();
+  });
+
+  it('issue inconnue : « Réessayer » renvoie la même clé, sans double paiement', async () => {
+    let calls = 0;
+    const fetchMock = mockApi({ ...base({ register: withdrawalRegister() }), ...lookupOk,
+      [`POST ${R}/withdrawals`]: () => {
+        calls += 1;
+        if (calls === 1) throw new TypeError('Failed to fetch');
+        return { status: 201, body: { data: paid } };
+      } });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Réessayer le paiement' }));
+    await screen.findByRole('region', { name: 'Reçu du retrait' });
+    const keys = posts(fetchMock, '/withdrawals').map(([, init]) => (init!.headers as Record<string, string>)['Idempotency-Key']);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it('retrait payé, expiré ou annulé entre-temps : retour à la saisie du code, rien à remettre', async () => {
+    mockApi({ ...base({ register: withdrawalRegister() }), ...lookupOk,
+      [`POST ${R}/withdrawals`]: refusal(409, 'withdrawal_code_unusable') });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
+
+    expect(await screen.findByText('Retrait plus valable')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Code de retrait' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Reçu du retrait' })).toBeNull();
+  });
+
+  it('caisse sans assez d’espèces : message clair, on reste sur la confirmation', async () => {
+    mockApi({ ...base({ register: withdrawalRegister() }), ...lookupOk,
+      [`POST ${R}/withdrawals`]: refusal(409, 'insufficient_cash') });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
+
+    expect(await screen.findByText('Espèces insuffisantes')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Confirmation du paiement' })).toBeInTheDocument();
   });
 });
