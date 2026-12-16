@@ -4,20 +4,23 @@ namespace App\Modules\PointOfSale\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\PointOfSale\Http\Requests\PosWithdrawalCodeLookupRequest;
+use App\Modules\PointOfSale\Http\Requests\PosWithdrawalPaymentRequest;
 use App\Modules\PointOfSale\Http\Resources\PosWithdrawalCodeResource;
+use App\Modules\PointOfSale\Http\Resources\PosWithdrawalReceiptResource;
 use App\Modules\PointOfSale\Models\PosOutlet;
 use App\Modules\PointOfSale\Models\PosRegister;
 use App\Modules\PointOfSale\Services\PosAccess;
 use App\Modules\PointOfSale\Services\PosWithdrawalApprovals;
 use App\Modules\PointOfSale\Services\PosWithdrawalCodes;
+use App\Modules\PointOfSale\Services\PosWithdrawalPayments;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
  * Retrait en point de vente au guichet (V2-H12, spec § 2.5) : le caissier saisit le code dicté par le client et voit
- * ce qu'il doit vérifier sur la pièce présentée. Le paiement suit (V2-H12, 2e partie b). PDV et caisse viennent de
- * l'adresse.
+ * ce qu'il doit vérifier sur la pièce présentée, puis paie avec les 4 derniers caractères de la pièce (V2-H12,
+ * 2e partie b). PDV et caisse viennent de l'adresse.
  */
 class PosWithdrawalController extends Controller
 {
@@ -25,6 +28,7 @@ class PosWithdrawalController extends Controller
         private readonly PosWithdrawalCodes $codes,
         private readonly PosAccess $access,
         private readonly PosWithdrawalApprovals $approvals,
+        private readonly PosWithdrawalPayments $payments,
     ) {}
 
     /**
@@ -55,5 +59,15 @@ class PosWithdrawalController extends Controller
         $read['approval'] = $this->approvals->latest($read['code']);
 
         return new PosWithdrawalCodeResource($read);
+    }
+
+    /** Paiement : reçu (201), ou le même reçu pour un rejeu de la même clé (200). */
+    public function pay(PosWithdrawalPaymentRequest $request, PosOutlet $outlet, PosRegister $register): JsonResponse
+    {
+        ['operation' => $operation, 'transaction' => $transaction, 'customer' => $customer]
+            = $this->payments->pay($request->user(), $register, $request->code(), $request->idLast4(), $request->idempotencyKey());
+        $operation->load(['outlet:id,code,name', 'register:id,code', 'cashier:id,name']);
+
+        return (new PosWithdrawalReceiptResource($operation, $transaction, $customer))->response()->setStatusCode($operation->replayed ? 200 : 201);
     }
 }

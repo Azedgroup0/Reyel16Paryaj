@@ -56,6 +56,7 @@ class PosOperationGate
      * @param  array<string, mixed>  $payload  champs propres à l'opération (compte client, ticket…), pour l'empreinte
      * @param  Closure(PosOperationContext): array<string, mixed>  $work  logique de l'opération, dans la transaction ;
      *                                                                    renvoie les détails à écrire dans l'audit
+     * @param  (Closure(PosCounterOperation, PosOperationContext): void)|null  $recorded  après l'opération enregistrée, même transaction
      *
      * @throws ApiException refus (codes ci-dessus, ou ceux de l'opération) | idempotency_key_reused
      */
@@ -69,6 +70,7 @@ class PosOperationGate
         array $payload,
         Closure $work,
         ?string $reason = null,
+        ?Closure $recorded = null,
     ): PosCounterOperation {
         if (! $operation->isFinancial()) {
             throw new LogicException('La consultation passe par authorizeConsultation(), pas par run().');
@@ -82,7 +84,7 @@ class PosOperationGate
                 return $existing;
             }
 
-            return DB::transaction(fn () => $this->execute($actor, $register, $operation, $amountMinor, $currency, $key, $fingerprint, $work, $reason));
+            return DB::transaction(fn () => $this->execute($actor, $register, $operation, $amountMinor, $currency, $key, $fingerprint, $work, $reason, $recorded));
         } catch (UniqueConstraintViolationException $e) {
             // Deux envois simultanés de la même clé : la contrainte unique a arrêté le second.
             if (($existing = $this->replayed($actor, $key, $fingerprint)) !== null) {
@@ -157,7 +159,7 @@ class PosOperationGate
 
     /** @param Closure(PosOperationContext): array<string, mixed> $work */
     private function execute(User $actor, PosRegister $register, PosOperation $operation, int $amountMinor, string $currency,
-        string $key, string $fingerprint, Closure $work, ?string $reason): PosCounterOperation
+        string $key, string $fingerprint, Closure $work, ?string $reason, ?Closure $recorded = null): PosCounterOperation
     {
         ['outlet' => $outlet, 'register' => $register, 'assignment' => $assignment, 'session' => $session]
             = $this->conditions($actor, $register, $operation);
@@ -188,6 +190,11 @@ class PosOperationGate
             'idempotency_key' => $key,
             'request_fingerprint' => $fingerprint,
         ]);
+
+        // Lien vers l'opération enregistrée (ex. code de retrait payé), dans la même transaction.
+        if ($recorded !== null) {
+            $recorded($record, $context);
+        }
 
         $this->audit->record(self::auditAction($operation), $outlet, $register, subject: $record, actor: $actor, reason: $reason,
             after: ['reference' => $record->reference, 'amount_minor' => $amountMinor, 'currency' => $currency, 'session_id' => $session->id] + $details,
