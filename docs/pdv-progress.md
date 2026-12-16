@@ -93,7 +93,7 @@ Benginio garde ce qui touche à l'argent, au serveur et aux secrets. **Chacun re
 | V2-H09 | Sessions de caisse et registre des espèces | H06, H08 | #407 | ✅ Fusionnée |
 | V2-H10 | Règle d'autorisation § 5.1, idempotence, verrous | H07, H09 | #408 | ✅ Fusionnée |
 | V2-H11 | Dépôt au guichet | H10 | #409 | ✅ Fusionnée |
-| V2-H12 | Retrait en point de vente par code (§ 2.4, § 2.5) | H10 | #414, #421, #422, #426 | 🔄 2e partie a fusionnée : codes, lecture au guichet, anti-essais, écran Retrait, levée du blocage par l'Admin PDV, validation au-delà du seuil. 1re partie (demande du joueur, circuit commun des retraits) : branche `feature/pdv-h12-1-retrait-guichet`. **Reste** : 2e partie b (« Payer le retrait ») |
+| V2-H12 | Retrait en point de vente par code (§ 2.4, § 2.5) | H10 | #414, #421, #422, #426 | 🔄 2e partie a fusionnée : codes, lecture au guichet, anti-essais, écran Retrait, levée du blocage par l'Admin PDV, validation au-delà du seuil. 1re partie (demande du joueur, circuit commun des retraits) : PR #438. 2e partie b (« Payer le retrait ») : branche `feature/pdv-h12-2b-payer-retrait` |
 | V2-H13 | Écran joueur « Retrait en point de vente » | H12 1re partie | | ⏳ Après la fusion de H12 1re partie ; confiée à **Vaillant** |
 | V2-H14 | Adaptation du module des paris (vente au nom d'un PDV) | H10, accord de Rubly | #416 (note, ouverte) | ⏳ Bloquée : cœur de l'argent, Staging + relecteur externe + accord écrit du propriétaire |
 | V2-H15 | Pari au guichet, QR code | H14 | | ⏳ Bloquée (H14) |
@@ -103,7 +103,7 @@ Benginio garde ce qui touche à l'argent, au serveur et aux secrets. **Chacun re
 | V2-H19 | Statistiques | H11, H12, H15 à H18 | #418, #424, #425 | 🔄 1re partie fusionnée : dépôts, retraits, refus, écarts, caissiers actifs ; Admin PDV et Super Admin ; export Excel. Statistiques des paris après H15 à H18 |
 | V2-H20 | Écrans Super Admin | H05, H07, H19 | #411, #418, #423 | 🔄 Fusionnée sans les paris : PDV, comptes, blocages, journal des opérations, statistiques, alertes de tous les PDV |
 | V2-H21 | Écrans Admin PDV | H06, H19 | #412, #418, #421, #422, #426 | 🔄 Fusionnée sans les paris : caisses, caissiers, sessions, opérations, audit, alertes, statistiques, levée du blocage, validation des retraits |
-| V2-H22 | Écrans Caissier (ordinateur et POS H10) | H11, H12, H15 à H18 | #410, #414, #415 | 🔄 Session, dépôt, écran Retrait (sans paiement), déconnexion après inactivité (§ 14.3). **Reste** : paiement du retrait, pari, paiement des gains, annulation |
+| V2-H22 | Écrans Caissier (ordinateur et POS H10) | H11, H12, H15 à H18 | #410, #414, #415 | 🔄 Session, dépôt, écran Retrait avec paiement et reçu (branche `feature/pdv-h12-2b-payer-retrait`), déconnexion après inactivité (§ 14.3). **Reste** : pari, paiement des gains, annulation |
 | V2-H23 | Revue de sécurité finale, tests de bout en bout, documentation | Toutes | #415 (passe § 14) | ⏳ Faisable en partie maintenant : parcours caissier de bout en bout (Playwright, **Vaillant**), documentation d'exploitation |
 
 ## À décider avec Rubly
@@ -405,4 +405,12 @@ Plan complet, étape par étape : [ops/mise-en-production-pdv.md](ops/mise-en-pr
   double envoi est arrêté par « un seul retrait en cours ». Code expiré sans paiement : `pos:expire-withdrawal-codes`
   rend le montant. Ajouts dans `PayoutService` (fichier de Rubly) : `reserve()`, `markPaidAtCounter()` (pour la
   2e partie b), `release()`, libellé « Retrait en point de vente ». Écran du joueur : V2-H13 (Vaillant).
+- **15/12** — V2-H12, 2e partie b (branche `feature/pdv-h12-2b-payer-retrait`, partie de la 1re partie), décidée par
+  Benginio : « Payer le retrait » au guichet. Le caissier saisit les 4 derniers caractères de la pièce (chiffres ou
+  lettres, à cause des passeports), confirme, remet les espèces et imprime le reçu. Le serveur relit le code sous
+  verrou (course avec l'expiration et l'annulation), exige la validation de l'Admin au-delà du seuil, refuse que l'Admin
+  qui a validé paie lui-même, sort les espèces, marque le retrait payé (Payments) et le code payé dans la même
+  transaction (crochet ajouté à `PosOperationGate`, sans effet sur le dépôt). Réimpression du reçu : plus tard. Corrigé
+  au passage : un Admin de PDV suspendu pouvait encore décider d'une demande de validation. La demande expirée encore
+  affichée « en attente » chez le caissier était déjà corrigée par #426 (`still_valid`).
 
