@@ -54,6 +54,11 @@ class LiveBettingTest extends TestCase
             'sports_data.live_daily_credits' => 1000,
             'sports_data.theodds.markets' => 'h2h,totals',
             'sports_data.house_markets.min_bookmakers' => 1, // marchés maison R16 (un seul bookmaker fictif)
+            // Garde-fous de fin de match (incident du 20-22/12) coupés ici : ces tests décrivent le modèle seul. Ils
+            // sont essayés avec leurs valeurs par défaut dans les tests « fin de match » plus bas.
+            'betting.live_close_minute' => 0,
+            'betting.live_correct_score' => true,
+            'betting.live_max_odds' => 0,
         ]);
         $this->fake = new FakeSportsDataProvider;
         $this->app->instance(SportsDataProvider::class, $this->fake);
@@ -320,6 +325,96 @@ class LiveBettingTest extends TestCase
         $this->travel(20)->minutes();
         $this->score('0', '1');
         $this->assertSame(LiveOddsService::CLOSING, app(LiveOddsService::class)->quote($this->market())->reason);
+    }
+
+    /** Valeurs par défaut de config/betting.php (celles de la Production sans réglage du Super Admin). */
+    private function endOfMatchGuards(): void
+    {
+        config(['betting.live_close_minute' => 80, 'betting.live_correct_score' => false, 'betting.live_max_odds' => 10]);
+    }
+
+    public function test_the_live_closes_at_the_80th_minute_of_play_by_default(): void
+    {
+        $this->endOfMatchGuards();
+
+        $this->travel(65)->minutes(); // 95 min après l'heure prévue : 79e minute estimée
+        $this->score('0', '0');
+        $this->assertNotSame(LiveOddsService::CLOSING, app(LiveOddsService::class)->quote($this->market())->reason);
+
+        $this->travel(1)->minutes(); // 80e minute
+        $this->score('0', '0');
+        $this->assertSame(LiveOddsService::CLOSING, app(LiveOddsService::class)->quote($this->market())->reason);
+        $this->assertSame(LiveOddsService::CLOSING, app(LiveOddsService::class)->quote($this->market('totals'))->reason);
+        $this->bet($this->selection('h2h', 'draw'), '1.50')->assertUnprocessable();
+        $this->assertSame(0, BetTicket::count());
+    }
+
+    public function test_the_closing_minute_comes_from_the_settings(): void
+    {
+        $this->endOfMatchGuards();
+        config(['betting.live_close_minute' => 60]);
+
+        $this->travel(46)->minutes(); // 76 min après l'heure prévue : 60e minute estimée
+        $this->score('0', '0');
+        $this->assertSame(LiveOddsService::CLOSING, app(LiveOddsService::class)->quote($this->market())->reason);
+    }
+
+    public function test_the_december_incident_a_late_correct_score_bet_on_a_lagging_score_is_refused(): void
+    {
+        // 21/12 : à 117 min après l'heure prévue, notre score disait 3-4 (en retard d'un but sur le vrai match) et le
+        // score exact « 4-4 » était proposé à 24.49. Avec les garde-fous par défaut, plus rien n'est pariable.
+        $this->endOfMatchGuards();
+        $this->travel(87)->minutes(); // 117 min
+        $this->score('3', '4');
+        $this->travel(11)->seconds();
+
+        $live = app(LiveOddsService::class);
+        $this->assertFalse($live->quote($this->market('correct_score'))->open);
+        $this->assertSame(LiveOddsService::CLOSING, $live->quote($this->market())->reason);
+        $anyScore = $this->market('correct_score')->selections()->orderBy('id')->firstOrFail();
+        $this->bet($anyScore, '24.49')->assertUnprocessable();
+        $this->bet($this->selection('h2h', 'draw'), '5.00')->assertUnprocessable();
+        $this->assertSame(0, BetTicket::count());
+    }
+
+    public function test_the_correct_score_is_not_offered_live_unless_the_super_admin_allows_it(): void
+    {
+        $this->endOfMatchGuards();
+        $this->score('1', '0');
+        $this->travel(11)->seconds();
+
+        $live = app(LiveOddsService::class);
+        $this->assertSame(LiveOddsService::NOT_AVAILABLE, $live->quote($this->market('correct_score'))->reason);
+        $this->assertNotContains(LiveOddsService::CORRECT_SCORE, LiveOddsService::marketKeys());
+        $this->bet($this->selection('correct_score', '2-0'), '5.00')->assertUnprocessable();
+
+        config(['betting.live_correct_score' => true]);
+        $this->assertTrue($live->quote($this->market('correct_score'))->open);
+        $this->assertContains(LiveOddsService::CORRECT_SCORE, LiveOddsService::marketKeys());
+    }
+
+    public function test_no_live_odds_above_the_maximum_are_offered(): void
+    {
+        $this->endOfMatchGuards();
+        config(['betting.live_correct_score' => true]);
+        $this->score('0', '2');
+        $this->travel(11)->seconds();
+        $live = app(LiveOddsService::class);
+
+        // Score exact : les scores cotés au-delà de 10 ne sont plus proposés, les autres restent.
+        $capped = $live->quote($this->market('correct_score'));
+        $this->assertTrue($capped->open);
+        $this->assertNotEmpty($capped->odds);
+        $this->assertLessThanOrEqual(10.0, max(array_map('floatval', $capped->odds)));
+        config(['betting.live_max_odds' => 0]);
+        $this->assertGreaterThan(count($capped->odds), count($live->quote($this->market('correct_score'))->odds));
+
+        // 1X2 à 0-2 : la victoire à domicile coterait plus de 10, tout le marché est suspendu.
+        $this->assertTrue($live->quote($this->market())->open);
+        $this->assertGreaterThan(10.0, (float) $this->liveOdds('h2h', 'home'));
+        config(['betting.live_max_odds' => 10]);
+        $this->assertSame(LiveOddsService::DECIDED, $live->quote($this->market())->reason);
+        $this->bet($this->selection('h2h', 'away'), '1.20')->assertUnprocessable();
     }
 
     public function test_the_r16_house_markets_are_priced_live_from_the_score(): void
