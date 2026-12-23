@@ -12,7 +12,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * Retrait lu au guichet (V2-H12, spec § 2.5, étape 5) : ce que le caissier compare à la pièce présentée — nom complet,
- * date de naissance, type de pièce validé au KYC — et le montant fixé par la demande. Jamais l'identifiant du joueur,
+ * date de naissance, type de pièce choisi par le joueur à la demande (celui du KYC pour un ancien code) — et le montant fixé par la demande. Jamais l'identifiant du joueur,
  * son téléphone, son email, son solde ni le code.
  *
  * @property array{code: PosWithdrawalCode, transaction: PaymentTransaction, customer: User, document_type: KycDocumentType, approval_required: bool} $resource
@@ -46,6 +46,11 @@ class PosWithdrawalCodeResource extends JsonResource
             'document' => [
                 'type' => $document->value,
                 'label' => self::DOCUMENT_LABELS[$document->value] ?? $document->value,
+                // Retrait cash (V2-H13) : 1re utilisation de ce type de pièce (case « Nom et date de naissance vérifiés »
+                // obligatoire) ; pièce autre que celle du KYC (contrôle renforcé). Jamais le numéro attendu.
+                'first_use' => (bool) ($this->resource['first_use'] ?? false),
+                'differs_from_kyc' => (bool) ($this->resource['differs_from_kyc'] ?? false),
+                'number_required' => $code->id_number_hash !== null,
             ],
             'expires_at' => $code->expires_at->toIso8601String(),
             'approval_required' => $this->resource['approval_required'],

@@ -6,10 +6,13 @@ use App\Models\User;
 use App\Modules\Audit\Enums\AuditAction;
 use App\Modules\Audit\Models\AuditLog;
 use App\Modules\IdentityAccess\Enums\AccountType;
+use App\Modules\IdentityAccess\Enums\KycDocumentType;
 use App\Modules\IdentityAccess\Enums\KycStatus;
 use App\Modules\IdentityAccess\Enums\RoleSlug;
 use App\Modules\IdentityAccess\Models\KycSubmission;
 use App\Modules\IdentityAccess\Services\Totp;
+use App\Modules\Notifications\Enums\NotificationType;
+use App\Modules\Notifications\Models\PlayerNotification;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Models\PaymentTransaction;
 use App\Modules\PointOfSale\Enums\PosOperation;
@@ -17,6 +20,7 @@ use App\Modules\PointOfSale\Models\PosAssignmentPermission;
 use App\Modules\PointOfSale\Models\PosCashMovement;
 use App\Modules\PointOfSale\Models\PosCounterOperation;
 use App\Modules\PointOfSale\Models\PosOutlet;
+use App\Modules\PointOfSale\Models\PosPlayerIdDocument;
 use App\Modules\PointOfSale\Models\PosRegister;
 use App\Modules\PointOfSale\Models\PosRegisterAssignment;
 use App\Modules\PointOfSale\Models\PosStaff;
@@ -26,6 +30,7 @@ use App\Modules\PointOfSale\Services\PosPlayerWithdrawals;
 use App\Modules\Wallet\Enums\LedgerEntryType;
 use App\Modules\Wallet\Models\LedgerEntry;
 use App\Modules\Wallet\Services\LedgerService;
+use App\Support\Http\ApiException;
 use App\Support\Money;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -38,6 +43,8 @@ use Tests\TestCase;
  * Paiement d'un retrait en point de vente au guichet (V2-H12, 2e partie b, spec § 2.5, étapes 6 et 7) : espèces
  * remises, retrait payé une seule fois, 4 derniers caractères de la pièce gardés, validation de l'Admin au-delà du
  * seuil (jamais payée par celui qui l'a donnée), et PDV suspendu sans décision possible (D2).
+ * Retrait cash (V2-H13, 23/12) : numéro complet comparé à celui du joueur, code bloqué au 3e numéro faux, case
+ * « Nom et date de naissance vérifiés » à la 1re utilisation, numéro verrouillé au paiement et joueur prévenu.
  */
 class PosWithdrawalPaymentTest extends TestCase
 {
@@ -46,6 +53,9 @@ class PosWithdrawalPaymentTest extends TestCase
     private const KEY = 'cle-de-test-des-codes-de-retrait-0123456789abcdef';
 
     private const THRESHOLD = 2_000_00;
+
+    /** Numéro de passeport donné par le joueur à la demande (normalisé : RD1234567, fin 4567). */
+    private const NUMBER = 'RD-123 4567';
 
     private User $superAdmin;
 
@@ -100,7 +110,7 @@ class PosWithdrawalPaymentTest extends TestCase
         $this->assertSame(9_600_00, $this->balance()); // réservé à la demande
 
         $key = (string) Str::uuid();
-        $receipt = $this->pay($code, 'ab12', key: $key)->assertCreated()
+        $receipt = $this->pay($code, 'rd 123-4567', key: $key)->assertCreated()
             ->assertJsonPath('data.type', 'withdrawal')
             ->assertJsonPath('data.withdrawal_reference', PaymentTransaction::sole()->reference)
             ->assertJsonPath('data.amount_minor', 400_00)
@@ -123,7 +133,7 @@ class PosWithdrawalPaymentTest extends TestCase
         $this->assertSame(PosOperation::Withdrawal, $operation->type);
         $this->assertSame(-400_00, (int) PosCashMovement::where('reference', $operation->reference)->sole()->amount_minor);
         $paid = PosWithdrawalCode::sole();
-        $this->assertSame('AB12', $paid->id_last4);
+        $this->assertSame('4567', $paid->id_last4);
         $this->assertSame($this->register->id, $paid->paid_register_id);
         $this->assertSame($this->cashier->id, $paid->paid_by);
         $this->assertSame($operation->id, $paid->counter_operation_id);
@@ -131,12 +141,15 @@ class PosWithdrawalPaymentTest extends TestCase
 
         // Audit : l'opération au guichet (avec les 4 caractères) et le retrait payé.
         $log = AuditLog::where('action', AuditAction::PosWithdrawal->value)->sole();
-        $this->assertSame('AB12', $log->after['id_last4']);
+        $this->assertSame('4567', $log->after['id_last4']);
+        $this->assertSame('passport', $log->after['id_type']);
+        $this->assertTrue($log->after['id_first_use']);
+        $this->assertStringNotContainsString('RD1234567', json_encode(AuditLog::all()->toArray()));
         $this->assertSame($transaction->reference, $log->after['withdrawal_reference']);
         $this->assertSame('Payé en espèces au point de vente', AuditLog::where('action', AuditAction::WithdrawalPaid->value)->sole()->reason);
 
         // Réponse perdue : la même clé renvoie le même reçu, rien n'est refait.
-        $this->pay($code, 'ab12', key: $key)->assertCreated()->assertHeader('Idempotent-Replayed', 'true')
+        $this->pay($code, 'rd 123-4567', key: $key)->assertCreated()->assertHeader('Idempotent-Replayed', 'true')
             ->assertJsonPath('data.reference', $receipt->json('data.reference'));
         $this->assertSame(1, PosCashMovement::where('type', 'withdrawal')->count());
 
@@ -250,16 +263,93 @@ class PosWithdrawalPaymentTest extends TestCase
     {
         $code = $this->request(400_00);
 
-        foreach (['12', '12345', '12-3', 'ÉÉÉÉ', ''] as $wrong) {
+        foreach (['12', '12-3', 'ÉÉÉÉ', '', str_repeat('A', 41)] as $wrong) {
             $this->pay($code, $wrong)->assertUnprocessable()->assertJsonPath('error.code', 'validation_failed');
         }
+        foreach (['amount_minor' => 1_00, 'id_last4' => '4567'] as $field => $value) {
+            $this->forget();
+            $this->actingAsVerifiedAdmin($this->cashier)->postJson($this->payUrl(), ['code' => $code, 'id_number' => self::NUMBER, $field => $value],
+                ['Idempotency-Key' => (string) Str::uuid()])->assertUnprocessable()->assertJsonValidationErrors($field, 'error.details');
+        }
         $this->forget();
-        $this->actingAsVerifiedAdmin($this->cashier)->postJson($this->payUrl(), ['code' => $code, 'id_last4' => '1234', 'amount_minor' => 1_00],
-            ['Idempotency-Key' => (string) Str::uuid()])->assertUnprocessable()->assertJsonValidationErrors('amount_minor', 'error.details');
-        $this->forget();
-        $this->actingAsVerifiedAdmin($this->cashier)->postJson($this->payUrl(), ['code' => $code, 'id_last4' => '1234'])->assertStatus(428);
+        $this->actingAsVerifiedAdmin($this->cashier)->postJson($this->payUrl(), ['code' => $code, 'id_number' => self::NUMBER])->assertStatus(428);
 
         $this->assertSame(0, PosCounterOperation::count());
+        $this->assertSame(0, (int) PosWithdrawalCode::sole()->id_failures); // un numéro mal formé n'est pas compté
+    }
+
+    // ---------------------------------------------------------------- Retrait cash : la pièce (V2-H13)
+
+    public function test_a_wrong_number_is_refused_and_the_third_blocks_the_code(): void
+    {
+        $code = $this->request(400_00);
+
+        $this->pay($code, 'RD1234999')->assertUnprocessable()->assertJsonPath('error.code', 'id_number_mismatch')
+            ->assertJsonPath('error.details.remaining_attempts', 2);
+        $this->pay($code, 'RD1234998')->assertUnprocessable()->assertJsonPath('error.details.remaining_attempts', 1);
+        $this->pay($code, 'RD1234997')->assertStatus(409)->assertJsonPath('error.code', 'withdrawal_code_blocked');
+
+        // Bloqué : même le bon numéro ne passe plus, rien n'est payé, l'argent reste réservé.
+        $this->pay($code)->assertUnprocessable()->assertJsonPath('error.code', 'withdrawal_code_invalid');
+        $this->assertSame(0, PosCounterOperation::count());
+        $this->assertSame(PaymentStatus::Pending, PaymentTransaction::sole()->status);
+        $this->assertSame(3, (int) PosWithdrawalCode::sole()->id_failures);
+
+        // Journal du PDV : les 3 refus avec les 4 derniers caractères tapés, jamais le numéro entier.
+        $logs = AuditLog::where('action', AuditAction::PosWithdrawalIdRefused->value)->orderBy('id')->get();
+        $this->assertSame(['4999', '4998', '4997'], $logs->map(fn ($log) => $log->metadata['typed_last4'])->all());
+        $this->assertSame(PaymentTransaction::sole()->reference, $logs->first()->metadata['pos']['reference']);
+        $this->assertStringNotContainsString('RD1234999', json_encode(AuditLog::all()->toArray()));
+
+        // Le joueur voit son retrait bloqué, sans le code, et peut l'annuler.
+        $this->forget();
+        $this->actingAs($this->player)->getJson('/api/v1/payments/withdrawals')->assertOk()
+            ->assertJsonPath('data.0.counter.blocked', true)
+            ->assertJsonPath('data.0.counter.code', null);
+    }
+
+    public function test_the_first_use_of_a_document_needs_the_identity_check_then_locks_it(): void
+    {
+        $code = $this->request(400_00);
+
+        $this->pay($code, identityChecked: false)->assertUnprocessable()->assertJsonPath('error.code', 'identity_check_required');
+        $this->assertSame(0, PosPlayerIdDocument::count());
+
+        $this->pay($code)->assertCreated();
+        $document = PosPlayerIdDocument::sole();
+        $this->assertSame(KycDocumentType::Passport, $document->id_type);
+        $this->assertSame('4567', $document->id_number_last4);
+        $this->assertSame(PaymentTransaction::sole()->id, $document->locked_by_transaction_id);
+        $this->assertNotNull($document->locked_at);
+        $notice = PlayerNotification::where('user_id', $this->player->id)->where('type', NotificationType::IdDocumentUsed->value)->sole();
+        $this->assertStringContainsString('passeport', $notice->body);
+
+        // 2e retrait avec le même passeport : plus de case à cocher, pas de 2e message.
+        $second = $this->request(300_00);
+        $this->pay($second, identityChecked: false)->assertCreated();
+        $this->assertSame(1, PosPlayerIdDocument::count());
+        $this->assertSame(1, PlayerNotification::where('type', NotificationType::IdDocumentUsed->value)->count());
+
+        // Un autre numéro de passeport est refusé dès la demande.
+        try {
+            $this->request(300_00, 'RD7654321');
+            $this->fail('Un 2e numéro de passeport a été accepté.');
+        } catch (ApiException $e) {
+            $this->assertSame('id_document_locked', $e->errorCode);
+        }
+    }
+
+    public function test_a_number_locked_between_the_request_and_the_payment_is_enforced(): void
+    {
+        // Un seul retrait en cours par joueur rend ce cas rare ; le paiement le vérifie quand même (autre numéro
+        // verrouillé après la demande, par exemple par le Super Admin).
+        $code = $this->request(400_00);
+        PosPlayerIdDocument::create(['user_id' => $this->player->id, 'id_type' => KycDocumentType::Passport,
+            'id_number_hash' => hash_hmac('sha256', 'RD7654321', self::KEY), 'id_number_last4' => '4321', 'locked_at' => now()]);
+
+        $this->pay($code)->assertStatus(409)->assertJsonPath('error.code', 'id_document_locked');
+        $this->assertSame(0, PosCounterOperation::count());
+        $this->assertSame(0, (int) PosWithdrawalCode::sole()->id_failures);
     }
 
     // ---------------------------------------------------------------- D2 : PDV suspendu
@@ -289,9 +379,10 @@ class PosWithdrawalPaymentTest extends TestCase
     }
 
     /** Demande du joueur (V2-H12, 1re partie) : montant réservé et code, comme dans la vraie vie. */
-    private function request(int $amount): string
+    private function request(int $amount, string $number = self::NUMBER): string
     {
-        return app(PosPlayerWithdrawals::class)->request($this->player, $this->outlet, Money::ofMinor($amount, 'HTG'))['code'];
+        return app(PosPlayerWithdrawals::class)->request($this->player, $this->outlet, Money::ofMinor($amount, 'HTG'),
+            KycDocumentType::Passport, $number)['code'];
     }
 
     private function payUrl(?PosRegister $register = null): string
@@ -299,11 +390,12 @@ class PosWithdrawalPaymentTest extends TestCase
         return "/api/v1/pos/outlets/{$this->outlet->id}/registers/".($register ?? $this->register)->id.'/withdrawals';
     }
 
-    private function pay(string $code, string $last4 = '4321', ?PosRegister $register = null, ?User $by = null, ?string $key = null): TestResponse
+    private function pay(string $code, string $number = self::NUMBER, ?PosRegister $register = null, ?User $by = null, ?string $key = null, bool $identityChecked = true): TestResponse
     {
         $this->forget();
 
-        return $this->actingAsVerifiedAdmin($by ?? $this->cashier)->postJson($this->payUrl($register), ['code' => $code, 'id_last4' => $last4],
+        return $this->actingAsVerifiedAdmin($by ?? $this->cashier)->postJson($this->payUrl($register),
+            ['code' => $code, 'id_number' => $number, 'identity_checked' => $identityChecked],
             ['Idempotency-Key' => $key ?? (string) Str::uuid()]);
     }
 

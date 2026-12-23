@@ -29,6 +29,7 @@ use LogicException;
  * @property KycDocumentType|null $id_type pièce choisie par le joueur à la demande
  * @property string|null $id_number_hash
  * @property string|null $id_number_last4
+ * @property int $id_failures numéros de pièce faux saisis au guichet ; au MAX_ID_FAILURES-e, le code est bloqué
  * @property Carbon|null $paid_at
  * @property Carbon $created_at
  * @property-read PaymentTransaction $transaction
@@ -37,6 +38,9 @@ use LogicException;
 class PosWithdrawalCode extends Model
 {
     public const UPDATED_AT = null;
+
+    /** Numéros de pièce faux au guichet avant que le code soit bloqué (spec § 2.5, décidé le 23/12). */
+    public const MAX_ID_FAILURES = 3;
 
     protected $fillable = ['payment_transaction_id', 'outlet_id', 'code_hash', 'expires_at', 'code_encrypted', 'id_type', 'id_number_hash', 'id_number_last4'];
 
@@ -48,6 +52,7 @@ class PosWithdrawalCode extends Model
             'expires_at' => 'datetime',
             'code_encrypted' => 'encrypted',
             'id_type' => KycDocumentType::class,
+            'id_failures' => 'integer',
             'paid_at' => 'datetime',
             'created_at' => 'datetime',
         ];
@@ -78,6 +83,12 @@ class PosWithdrawalCode extends Model
     public function isPaid(): bool
     {
         return $this->paid_at !== null;
+    }
+
+    /** Trop de numéros de pièce faux : plus payable, le joueur annule et refait une demande. */
+    public function isBlocked(): bool
+    {
+        return (int) $this->id_failures >= self::MAX_ID_FAILURES;
     }
 
     public function isExpired(): bool

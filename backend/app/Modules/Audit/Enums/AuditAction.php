@@ -128,6 +128,8 @@ enum AuditAction: string
     case PosWithdrawalCodeChecked = 'pos.withdrawal_code_checked';
     case PosWithdrawalCodeRefused = 'pos.withdrawal_code_refused';
     case PosWithdrawalCodesLocked = 'pos.withdrawal_codes_locked';
+    // Retrait cash (V2-H13, 23/12) : numéro de pièce saisi par le caissier différent de celui donné par le joueur.
+    case PosWithdrawalIdRefused = 'pos.withdrawal_id_refused';
     // Levée du blocage par l'Admin du PDV, avec son code MFA et un motif (décidé le 09/12).
     case PosWithdrawalCodesUnlocked = 'pos.withdrawal_codes_unlocked';
     // Validation d'un retrait au guichet par l'Admin du PDV (spec § 2.4, décidé le 10/12) : demande du caissier,
@@ -184,6 +186,7 @@ enum AuditAction: string
             self::PosCustomerLookup,
             // Lecture d'un code de retrait au guichet et blocage automatique de la saisie (V2-H12).
             self::PosWithdrawalCodeChecked, self::PosWithdrawalCodeRefused, self::PosWithdrawalCodesLocked,
+            self::PosWithdrawalIdRefused,
             // Déconnexion automatique après inactivité (spec § 14.3) : décision du serveur, sans motif.
             self::PosIdleLogout,
             // Demande de validation d'un retrait par le caissier : travail courant, sans motif.

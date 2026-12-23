@@ -30,6 +30,7 @@ const ACTION_LABELS: Record<string, string> = {
   'pos.customer_lookup': 'Recherche d’un compte client',
   'pos.withdrawal_code_checked': 'Code de retrait lu',
   'pos.withdrawal_code_refused': 'Code de retrait refusé',
+  'pos.withdrawal_id_refused': 'Numéro de pièce refusé au paiement',
   'pos.withdrawal_codes_locked': 'Saisie des codes de retrait bloquée',
   'pos.withdrawal_codes_unlocked': 'Saisie des codes de retrait débloquée par l’Admin',
   'pos.withdrawal_approval_requested': 'Validation d’un retrait demandée',

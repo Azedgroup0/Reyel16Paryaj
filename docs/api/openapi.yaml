@@ -4688,12 +4688,14 @@ components:
           type: [object, "null"]
           description: |
             Retrait en point de vente seulement (provider pos, V2-H13) ; absent pour MonCash et NatCash. `code` : renvoyé
-            au joueur seul, tant que le retrait attend et que le code n'a ni expiré ni été payé ; null sinon.
+            au joueur seul, tant que le retrait attend et que le code n'a ni expiré ni été payé ni été bloqué ; null sinon.
+            `blocked` : 3 numéros de pièce faux au guichet, le code ne sert plus ; le joueur annule et refait un retrait.
           properties:
             outlet: { type: [object, "null"], properties: { id: { type: string }, name: { type: string }, address: { type: [string, "null"] } } }
             expires_at: { type: [string, "null"], format: date-time }
             id_document: { type: [object, "null"], properties: { type: { type: string, enum: [passport, driving_licence, cin] }, last4: { type: string } } }
             code: { type: [string, "null"], example: "123 456 7890" }
+            blocked: { type: boolean }
     LedgerEntry:
       type: object
       properties:
@@ -5644,8 +5646,8 @@ components:
         ticket_won : ticket gagnant (pari sportif ou borlette) ; ticket_corrected : résultat corrigé après règlement
         (P5-06), le gain change ; deposit_credited ; withdrawal_paid ; withdrawal_failed (montant rendu au solde) ;
         kyc_approved ; kyc_rejected (avec le motif) ; complaint_replied (réponse visible de l'équipe, jamais une note
-        interne).
-      enum: [ticket_won, ticket_corrected, deposit_credited, withdrawal_paid, withdrawal_failed, kyc_approved, kyc_rejected, complaint_replied]
+        interne) ; id_document_used (1re utilisation d'une pièce pour un retrait en point de vente, V2-H13).
+      enum: [ticket_won, ticket_corrected, deposit_credited, withdrawal_paid, withdrawal_failed, kyc_approved, kyc_rejected, complaint_replied, id_document_used]
     Notification:
       type: object
       properties:

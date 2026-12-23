@@ -62,6 +62,9 @@ class PosPlayerWithdrawals
         if (! in_array($idType, PosIdDocuments::TYPES, true)) {
             throw new ApiException('id_type_not_accepted', __('Cette pièce n\'est pas acceptée pour un retrait au guichet.'), 422);
         }
+        // Normalisé ici aussi (le contrôleur le fait déjà) : l'empreinte comparée au guichet ne dépend jamais des espaces.
+        $idNumber = PosIdDocuments::normalize($idNumber)
+            ?? throw new ApiException('id_number_invalid', __('Numéro de pièce invalide : 4 à 30 lettres ou chiffres.'), 422);
         $key = PosWithdrawalCodes::key() ?? throw PosWithdrawalCodes::unavailable();
         $idDocument = ['type' => $idType, 'hash' => PosIdDocuments::hash($idNumber, $key), 'last4' => PosIdDocuments::last4($idNumber)];
 
@@ -90,7 +93,7 @@ class PosPlayerWithdrawals
      * Ce que le joueur voit de son retrait cash dans « Mes retraits » : PDV, expiration, pièce choisie (numéro masqué),
      * et le code, seulement pour lui et tant que le retrait attend (jamais pour un autre utilisateur).
      *
-     * @return array{outlet: array{id: string, name: string, address: string|null}|null, expires_at: string|null, id_document: array{type: string, last4: string}|null, code: string|null}|null
+     * @return array{outlet: array{id: string, name: string, address: string|null}|null, expires_at: string|null, id_document: array{type: string, last4: string}|null, code: string|null, blocked: bool}|null
      */
     public static function details(PaymentTransaction $transaction, ?User $viewer): ?array
     {
@@ -101,7 +104,7 @@ class PosPlayerWithdrawals
 
         $owner = $viewer !== null && (int) $viewer->id === (int) $transaction->user_id;
         $plain = null;
-        if ($owner && $transaction->status === PaymentStatus::Pending && ! $code->isPaid() && ! $code->isExpired()
+        if ($owner && $transaction->status === PaymentStatus::Pending && ! $code->isPaid() && ! $code->isExpired() && ! $code->isBlocked()
             && $code->getRawOriginal('code_encrypted') !== null) {
             try {
                 $plain = $code->code_encrypted;
@@ -117,6 +120,8 @@ class PosPlayerWithdrawals
             'expires_at' => $code->expires_at->toIso8601String(),
             'id_document' => $code->id_type === null ? null : ['type' => $code->id_type->value, 'last4' => $code->id_number_last4],
             'code' => $plain === null ? null : PosWithdrawalCodes::format($plain),
+            // 3 numéros de pièce faux au guichet : le joueur annule et refait une demande (V2-H13).
+            'blocked' => $code->isBlocked() && $code->paid_at === null,
         ];
     }
 

@@ -6,9 +6,10 @@ use App\Http\Middleware\RequireIdempotencyKey;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
- * Paiement d'un retrait au guichet (V2-H12, 2e partie b, spec § 2.5, étape 6) : le code dicté par le client et les
- * 4 derniers caractères de la pièce présentée (chiffres ou lettres : un passeport en contient, décidé le 15/12). Le
- * montant est celui de la demande du joueur : jamais envoyé par le guichet, comme le PDV, la caisse ou le caissier.
+ * Paiement d'un retrait au guichet (V2-H12, 2e partie b ; retrait cash V2-H13, spec § 2.5, étape 9) : le code dicté par
+ * le client, le numéro complet de la pièce présentée (comparé par le serveur à celui donné par le joueur, jamais gardé
+ * en clair) et, à la 1re utilisation d'une pièce, la case « Nom et date de naissance vérifiés ». Le montant est celui
+ * de la demande du joueur : jamais envoyé par le guichet, comme le PDV, la caisse ou le caissier.
  */
 class PosWithdrawalPaymentRequest extends FormRequest
 {
@@ -20,9 +21,10 @@ class PosWithdrawalPaymentRequest extends FormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
-        return array_fill_keys([...PosOperationRequest::FORBIDDEN, 'amount_minor', 'currency', 'id_number'], ['prohibited']) + [
+        return array_fill_keys([...PosOperationRequest::FORBIDDEN, 'amount_minor', 'currency', 'id_last4'], ['prohibited']) + [
             'code' => ['required', 'string', 'max:30'],
-            'id_last4' => ['required', 'string', 'regex:/^[0-9A-Za-z]{4}$/'],
+            'id_number' => ['required', 'string', 'max:40'],
+            'identity_checked' => ['sometimes', 'boolean'],
         ];
     }
 
@@ -30,7 +32,6 @@ class PosWithdrawalPaymentRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'id_last4.regex' => __('Saisissez les 4 derniers caractères du numéro de la pièce (chiffres ou lettres).'),
             '*.prohibited' => __('Ce champ est fixé par le serveur et ne peut pas être envoyé.'),
         ];
     }
@@ -40,9 +41,15 @@ class PosWithdrawalPaymentRequest extends FormRequest
         return (string) $this->validated('code');
     }
 
-    public function idLast4(): string
+    /** Numéro tel que saisi : normalisé et comparé par PosWithdrawalPayments. */
+    public function idNumber(): string
     {
-        return strtoupper((string) $this->validated('id_last4'));
+        return (string) $this->validated('id_number');
+    }
+
+    public function identityChecked(): bool
+    {
+        return (bool) $this->validated('identity_checked', false);
     }
 
     public function idempotencyKey(): string

@@ -427,7 +427,7 @@ describe('retrait au guichet (lecture du code)', () => {
   const check = (extra: Record<string, unknown> = {}) => ({
     reference: 'wd_abc123', amount_minor: 150_000, currency: 'HTG',
     customer: { full_name: 'Marie Dupont', birth_date: '1990-01-31' },
-    document: { type: 'cin', label: 'Carte d’identification nationale (CIN)' },
+    document: { type: 'cin', label: 'Carte d’identification nationale (CIN)', first_use: false, differs_from_kyc: false, number_required: true },
     expires_at: '2026-12-09T14:00:00+00:00', approval_required: false, approval: null, ...extra,
   });
 
@@ -510,9 +510,9 @@ describe('retrait au guichet (lecture du code)', () => {
     const count = reads().length;
     await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
     expect(reads()).toHaveLength(count);
-    // Validé : le paiement s'ouvre dès que les 4 caractères de la pièce sont saisis.
+    // Validé : le paiement s'ouvre dès que le numéro de la pièce est saisi.
     expect(screen.getByRole('button', { name: 'Payer le retrait' })).toBeDisabled();
-    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD1234');
     expect(screen.getByRole('button', { name: 'Payer le retrait' })).toBeEnabled();
     vi.useRealTimers();
   });
@@ -786,7 +786,7 @@ describe('retrait au guichet (paiement)', () => {
   const check = (extra: Record<string, unknown> = {}) => ({
     reference: 'pay_01abc', amount_minor: 150_000, currency: 'HTG',
     customer: { full_name: 'Marie Dupont', birth_date: '1990-01-31' },
-    document: { type: 'passport', label: 'Passeport' },
+    document: { type: 'passport', label: 'Passeport', first_use: false, differs_from_kyc: false, number_required: true },
     expires_at: '2026-12-16T14:00:00+00:00', approval_required: false, approval: null, ...extra,
   });
   const paid = { ...receipt, type: 'withdrawal', withdrawal_reference: 'pay_01abc', amount_minor: 150_000 };
@@ -798,7 +798,7 @@ describe('retrait au guichet (paiement)', () => {
     await screen.findByRole('region', { name: 'Vérification du retrait' });
   }
 
-  it('paie avec les 4 derniers caractères de la pièce, puis montre le reçu', async () => {
+  it('paie avec le numéro complet de la pièce, puis montre le reçu', async () => {
     const fetchMock = mockApi({ ...base({ register: withdrawalRegister() }), ...lookupOk,
       [`POST ${R}/withdrawals`]: { status: 201, body: { data: paid } } });
     renderApp(`${R}/withdrawal`);
@@ -806,15 +806,20 @@ describe('retrait au guichet (paiement)', () => {
 
     const pay = screen.getByRole('button', { name: 'Payer le retrait' });
     expect(pay).toBeDisabled();
-    // Chiffres ou lettres, en majuscules ; le reste est ignoré.
-    const field = screen.getByLabelText('4 derniers caractères du numéro de la pièce');
-    await userEvent.type(field, 'a-b1 2');
-    expect(field).toHaveValue('AB12');
+    // Lettres en majuscules, séparateurs gardés à l'écran (le serveur les retire) ; trop court : pas de paiement.
+    const field = screen.getByLabelText('Numéro complet de la pièce');
+    await userEvent.type(field, 'rd-1');
+    expect(field).toHaveValue('RD-1');
+    expect(pay).toBeDisabled();
+    await userEvent.type(field, '23 4567*');
+    expect(field).toHaveValue('RD-123 4567');
+    // Pas la 1re utilisation : aucune case à cocher.
+    expect(screen.queryByLabelText('Nom et date de naissance vérifiés sur la pièce')).toBeNull();
     await userEvent.click(pay);
 
     const confirm = await screen.findByRole('region', { name: 'Confirmation du paiement' });
     expect(text(confirm)).toContain('Remettez 1 500,00');
-    expect(text(confirm)).toContain('Passeport · fin AB12');
+    expect(text(confirm)).toContain('Passeport · fin 4567');
     expect(posts(fetchMock, '/withdrawals')).toHaveLength(0); // rien n'est payé avant la confirmation
     await userEvent.click(within(confirm).getByRole('button', { name: 'Confirmer le paiement' }));
 
@@ -823,7 +828,7 @@ describe('retrait au guichet (paiement)', () => {
     expect(within(done).getByText('pay_01abc')).toBeInTheDocument();
     expect(within(done).getByRole('button', { name: 'Imprimer le reçu' })).toBeInTheDocument();
     const [post] = posts(fetchMock, '/withdrawals');
-    expect(JSON.parse(String(post[1]!.body))).toEqual({ code: '0123456789', id_last4: 'AB12' });
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ code: '0123456789', id_number: 'RD-123 4567', identity_checked: false });
     expect((post[1]!.headers as Record<string, string>)['Idempotency-Key']).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: 'Nouveau retrait' }));
@@ -835,7 +840,7 @@ describe('retrait au guichet (paiement)', () => {
       [`POST ${R}/withdrawal-codes/lookup`]: { status: 200, body: { data: check({ approval_required: true }) } } });
     renderApp(`${R}/withdrawal`);
     await upToCheck();
-    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD1234');
     expect(screen.getByRole('button', { name: 'Payer le retrait' })).toBeDisabled();
   });
 
@@ -849,7 +854,7 @@ describe('retrait au guichet (paiement)', () => {
       } });
     renderApp(`${R}/withdrawal`);
     await upToCheck();
-    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD1234');
     await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
 
@@ -865,7 +870,7 @@ describe('retrait au guichet (paiement)', () => {
       [`POST ${R}/withdrawals`]: refusal(409, 'withdrawal_code_unusable') });
     renderApp(`${R}/withdrawal`);
     await upToCheck();
-    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD1234');
     await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
 
@@ -879,11 +884,62 @@ describe('retrait au guichet (paiement)', () => {
       [`POST ${R}/withdrawals`]: refusal(409, 'insufficient_cash') });
     renderApp(`${R}/withdrawal`);
     await upToCheck();
-    await userEvent.type(screen.getByLabelText('4 derniers caractères du numéro de la pièce'), '1234');
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD1234');
     await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
 
     expect(await screen.findByText('Espèces insuffisantes')).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Confirmation du paiement' })).toBeInTheDocument();
+  });
+
+  it('1re utilisation de la pièce : la case « Nom et date de naissance vérifiés » est obligatoire', async () => {
+    const fetchMock = mockApi({ ...base({ register: withdrawalRegister() }),
+      [`POST ${R}/withdrawal-codes/lookup`]: { status: 200, body: { data: check({
+        document: { type: 'passport', label: 'Passeport', first_use: true, differs_from_kyc: true, number_required: true } }) } },
+      [`POST ${R}/withdrawals`]: { status: 201, body: { data: paid } } });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+
+    expect(screen.getByText('1re utilisation de cette pièce')).toBeInTheDocument();
+    expect(screen.getByText(/Pièce différente de celle de la vérification d’identité/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD1234567');
+    const pay = screen.getByRole('button', { name: 'Payer le retrait' });
+    expect(pay).toBeDisabled();
+    await userEvent.click(screen.getByLabelText('Nom et date de naissance vérifiés sur la pièce'));
+    expect(pay).toBeEnabled();
+    await userEvent.click(pay);
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
+
+    await screen.findByRole('region', { name: 'Reçu du retrait' });
+    const [post] = posts(fetchMock, '/withdrawals');
+    expect(JSON.parse(String(post[1]!.body))).toMatchObject({ id_number: 'RD1234567', identity_checked: true });
+  });
+
+  it('numéro faux : retour à la pièce, numéro effacé, essais restants affichés', async () => {
+    mockApi({ ...base({ register: withdrawalRegister() }), ...lookupOk,
+      [`POST ${R}/withdrawals`]: { status: 422, body: { error: { code: 'id_number_mismatch', message: 'Refus', details: { remaining_attempts: 2 } } } } });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD9999999');
+    await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
+
+    expect(await screen.findByText('Numéro de pièce différent')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Vérification du retrait' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Numéro complet de la pièce')).toHaveValue('');
+    expect(screen.getByText('Encore 2 essais ; ensuite le code sera bloqué.')).toBeInTheDocument();
+  });
+
+  it('code bloqué au 3e numéro faux : retour à la saisie du code, rien à remettre', async () => {
+    mockApi({ ...base({ register: withdrawalRegister() }), ...lookupOk,
+      [`POST ${R}/withdrawals`]: refusal(409, 'withdrawal_code_blocked') });
+    renderApp(`${R}/withdrawal`);
+    await upToCheck();
+    await userEvent.type(screen.getByLabelText('Numéro complet de la pièce'), 'RD9999999');
+    await userEvent.click(screen.getByRole('button', { name: 'Payer le retrait' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirmer le paiement' }));
+
+    expect(await screen.findByText('Code bloqué')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Code de retrait' })).toBeInTheDocument();
   });
 });

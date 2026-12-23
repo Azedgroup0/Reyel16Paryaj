@@ -17,6 +17,7 @@ use App\Modules\PointOfSale\Enums\OutletStatus;
 use App\Modules\PointOfSale\Enums\PosOperation;
 use App\Modules\PointOfSale\Models\PosAuditEntry;
 use App\Modules\PointOfSale\Models\PosOutlet;
+use App\Modules\PointOfSale\Models\PosPlayerIdDocument;
 use App\Modules\PointOfSale\Models\PosRegister;
 use App\Modules\PointOfSale\Models\PosWithdrawalCode;
 use App\Support\Http\ApiException;
@@ -116,7 +117,7 @@ class PosWithdrawalCodes
     /**
      * Lecture d'un code au guichet : ce que le caissier doit vérifier sur la pièce présentée (§ 2.5, étape 5).
      *
-     * @return array{code: PosWithdrawalCode, transaction: PaymentTransaction, customer: User, document_type: KycDocumentType, approval_required: bool}
+     * @return array{code: PosWithdrawalCode, transaction: PaymentTransaction, customer: User, document_type: KycDocumentType, approval_required: bool, first_use: bool, differs_from_kyc: bool}
      *
      * @throws ApiException conditions 1 à 6 du § 5.1 | withdrawals_suspended | withdrawal_codes_unavailable
      *                      | withdrawal_codes_locked | withdrawal_code_invalid | customer_unavailable
@@ -185,7 +186,11 @@ class PosWithdrawalCodes
                 reference: $transaction->reference);
 
             return ['code' => $found, 'transaction' => $transaction, 'customer' => $customer,
-                'document_type' => $documentType, 'approval_required' => $approvalRequired];
+                'document_type' => $documentType, 'approval_required' => $approvalRequired,
+                // Contrôle renforcé (V2-H13) : aucun numéro encore verrouillé pour ce type, ou pièce autre que celle du KYC.
+                'first_use' => $found->id_type !== null && ! PosPlayerIdDocument::where('user_id', $customer->id)
+                    ->where('id_type', $found->id_type->value)->exists(),
+                'differs_from_kyc' => $found->id_type !== null && $found->id_type !== $kycDocument];
         });
 
         if (isset($outcome['locked'])) {
@@ -366,6 +371,7 @@ class PosWithdrawalCodes
             (int) $found->outlet_id !== (int) $outlet->id => 'other_outlet',
             $found->isPaid() => 'paid',
             $found->isExpired() => 'expired',
+            $found->isBlocked() => 'blocked', // 3 numéros de pièce faux (V2-H13)
             $transaction->direction !== PaymentDirection::Payout || $transaction->provider !== self::PROVIDER => 'unknown',
             $transaction->status !== PaymentStatus::Pending => 'not_pending',
             default => null,

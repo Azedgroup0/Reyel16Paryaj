@@ -16,6 +16,8 @@ enum NotificationType: string
     case KycApproved = 'kyc_approved';
     case KycRejected = 'kyc_rejected';
     case ComplaintReplied = 'complaint_replied';
+    // Retrait cash (V2-H13) : une pièce d'identité du joueur a servi pour la première fois à un retrait au guichet.
+    case IdDocumentUsed = 'id_document_used';
 
     /** SMS proposé au joueur (D-15, SE-8) : retrait versé et KYC refusé seulement. */
     public function smsAllowed(): bool

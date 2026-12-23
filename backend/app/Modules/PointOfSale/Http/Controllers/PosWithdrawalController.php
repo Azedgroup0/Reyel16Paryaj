@@ -65,7 +65,7 @@ class PosWithdrawalController extends Controller
     public function pay(PosWithdrawalPaymentRequest $request, PosOutlet $outlet, PosRegister $register): JsonResponse
     {
         ['operation' => $operation, 'transaction' => $transaction, 'customer' => $customer]
-            = $this->payments->pay($request->user(), $register, $request->code(), $request->idLast4(), $request->idempotencyKey());
+            = $this->payments->pay($request->user(), $register, $request->code(), $request->idNumber(), $request->identityChecked(), $request->idempotencyKey());
         $operation->load(['outlet:id,code,name', 'register:id,code', 'cashier:id,name']);
 
         return (new PosWithdrawalReceiptResource($operation, $transaction, $customer))->response()->setStatusCode($operation->replayed ? 200 : 201);

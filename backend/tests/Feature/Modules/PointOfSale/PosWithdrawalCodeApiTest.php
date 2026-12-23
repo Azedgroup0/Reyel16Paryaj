@@ -18,6 +18,7 @@ use App\Modules\PointOfSale\Models\PosAssignmentPermission;
 use App\Modules\PointOfSale\Models\PosAuditEntry;
 use App\Modules\PointOfSale\Models\PosCounterOperation;
 use App\Modules\PointOfSale\Models\PosOutlet;
+use App\Modules\PointOfSale\Models\PosPlayerIdDocument;
 use App\Modules\PointOfSale\Models\PosRegister;
 use App\Modules\PointOfSale\Models\PosRegisterAssignment;
 use App\Modules\PointOfSale\Models\PosStaff;
@@ -169,8 +170,22 @@ class PosWithdrawalCodeApiTest extends TestCase
         $code = app(PosWithdrawalCodes::class)->issue($this->transaction(1_000_00), $this->outlet,
             ['type' => KycDocumentType::Passport, 'hash' => hash_hmac('sha256', 'RD1234567', self::KEY), 'last4' => '4567']);
 
-        $this->lookup($code)->assertOk()->assertJsonPath('data.document.type', 'passport');
+        $this->lookup($code)->assertOk()->assertJsonPath('data.document.type', 'passport')
+            ->assertJsonPath('data.document.first_use', true)
+            ->assertJsonPath('data.document.differs_from_kyc', true)
+            ->assertJsonPath('data.document.number_required', true);
         $this->assertStringNotContainsString($code, json_encode(DB::table('pos_withdrawal_codes')->get()));
+
+        // Passeport déjà verrouillé par un retrait payé : plus la 1re utilisation.
+        PosPlayerIdDocument::create(['user_id' => $this->player->id, 'id_type' => KycDocumentType::Passport,
+            'id_number_hash' => hash_hmac('sha256', 'RD1234567', self::KEY), 'id_number_last4' => '4567', 'locked_at' => now()]);
+        $this->lookup($code)->assertOk()->assertJsonPath('data.document.first_use', false);
+
+        // Code d'avant le retrait cash (sans numéro) : rien à comparer, le caissier tape quand même la pièce.
+        $this->lookup($this->issue(1_000_00))->assertOk()->assertJsonPath('data.document.type', 'cin')
+            ->assertJsonPath('data.document.first_use', false)
+            ->assertJsonPath('data.document.differs_from_kyc', false)
+            ->assertJsonPath('data.document.number_required', false);
     }
 
     public function test_the_approval_follows_the_threshold_of_the_settings(): void

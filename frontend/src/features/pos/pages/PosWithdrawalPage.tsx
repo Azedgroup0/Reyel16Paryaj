@@ -39,6 +39,22 @@ const WITHDRAWAL_MESSAGES: PosMessages = {
     title: 'Retrait impossible au guichet',
     text: 'Ce retrait ne peut pas être payé au guichet. Le client doit se renseigner depuis son compte.',
   },
+  id_number_mismatch: {
+    title: 'Numéro de pièce différent',
+    text: 'Le numéro saisi ne correspond pas à la pièce indiquée par le client. Ne payez pas. Vérifiez la pièce et ressaisissez le numéro.',
+  },
+  withdrawal_code_blocked: {
+    title: 'Code bloqué',
+    text: 'Numéro de pièce faux 3 fois : ce code est bloqué. Ne remettez rien. Le client doit annuler son retrait depuis son compte et en refaire un.',
+  },
+  identity_check_required: {
+    title: 'Vérification obligatoire',
+    text: '1re utilisation de cette pièce : vérifiez le nom et la date de naissance, puis cochez la case.',
+  },
+  id_document_locked: {
+    title: 'Pièce déjà enregistrée avec un autre numéro',
+    text: 'Le compte du client a déjà un autre numéro pour ce type de pièce. Ne payez pas. Le client doit contacter le support.',
+  },
 };
 
 /** « 123 456 7890 », avec des points pour les chiffres pas encore saisis. */
@@ -56,7 +72,7 @@ function birthDate(value: string | null): string {
 /**
  * Retrait en point de vente (V2-H12, spec § 2.5) : le client dicte son code, le caissier voit ce qu'il doit vérifier sur
  * la pièce présentée (nom complet, date de naissance, type de pièce validé au KYC) et le montant fixé par la demande.
- * Paiement (V2-H12, 2e partie b) : 4 derniers caractères de la pièce, confirmation, espèces remises et reçu. Le serveur
+ * Paiement (V2-H12, 2e partie b) : numéro complet de la pièce (comparé par le serveur, V2-H13), confirmation, espèces remises et reçu. Le serveur
  * revérifie tout (code, expiration, validation de l'Admin, espèces) ; aucun débit du joueur, déjà fait à sa demande.
  */
 export function PosWithdrawalPage() {
@@ -92,10 +108,20 @@ function WithdrawalScreen({ outlet, register }: { outlet: PosOutlet; register: P
 type Step = 'code' | 'check' | 'confirm' | 'receipt';
 
 /** Erreurs du paiement qui obligent à relire un code (payé, expiré ou annulé entre-temps, ou code refusé). */
-const NEEDS_NEW_CODE = ['withdrawal_code_invalid', 'withdrawal_code_unusable', 'withdrawal_codes_locked', 'customer_unavailable'];
+const NEEDS_NEW_CODE = ['withdrawal_code_invalid', 'withdrawal_code_unusable', 'withdrawal_codes_locked', 'customer_unavailable',
+  'withdrawal_code_blocked', 'id_document_locked'];
 
-/** 4 derniers caractères de la pièce : chiffres ou lettres (un passeport en contient), en majuscules. */
-const cleanLast4 = (value: string) => value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 4);
+/** Erreurs du paiement qui renvoient à la vérification de la pièce (numéro à ressaisir ou case à cocher). */
+const BACK_TO_CHECK = ['withdrawal_approval_required', 'id_number_mismatch', 'identity_check_required', 'validation_failed'];
+
+/** Numéro tel que saisi : lettres, chiffres, espaces, tirets, points et barres (le serveur les retire). */
+const cleanNumber = (value: string) => value.toUpperCase().replace(/[^0-9A-Z\s\-./]/g, '').slice(0, 40);
+
+/** Même règle que le serveur (PosIdDocuments::normalize) : 4 à 30 lettres ou chiffres une fois les séparateurs retirés. */
+function normalizeIdNumber(value: string): string | null {
+  const plain = value.toUpperCase().replace(/[\s\-./]/g, '');
+  return /^[A-Z0-9]{4,30}$/.test(plain) ? plain : null;
+}
 
 function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; register: PosMyRegister; back: string }) {
   const lookup = useWithdrawalCodeLookup(outlet.id, register.id);
@@ -103,7 +129,8 @@ function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; registe
   const [step, setStep] = useState<Step>('code');
   const [code, setCode] = useState('');
   const [check, setCheck] = useState<PosWithdrawalCheck | null>(null);
-  const [last4, setLast4] = useState('');
+  const [idNumber, setIdNumber] = useState('');
+  const [identityChecked, setIdentityChecked] = useState(false);
   const [approved, setApproved] = useState(false);
   const [receipt, setReceipt] = useState<PosWithdrawalReceipt | null>(null);
   const [codeError, setCodeError] = useState<unknown>(null);
@@ -119,7 +146,7 @@ function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; registe
   }
 
   function restart(error: unknown = null) {
-    setStep('code'); setCode(''); setCheck(null); setLast4(''); setApproved(false); setReceipt(null);
+    setStep('code'); setCode(''); setCheck(null); setIdNumber(''); setIdentityChecked(false); setApproved(false); setReceipt(null);
     setCodeError(error); setUncertain(false);
     lookup.reset(); pay.reset();
     key.current = newIdempotencyKey();
@@ -128,14 +155,17 @@ function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; registe
   function confirmPayment() {
     if (!check || sending.current) return;
     sending.current = true;
-    pay.mutate({ code, idLast4: last4, idempotencyKey: key.current }, {
+    pay.mutate({ code, idNumber, identityChecked, idempotencyKey: key.current }, {
       onSuccess: (r) => { setUncertain(false); setReceipt(r); setStep('receipt'); },
       onError: (e) => {
         if (e instanceof ApiError && NEEDS_NEW_CODE.includes(e.code)) return restart(e);
         if (outcomeUnknown(e)) { setUncertain(true); return; }
         setUncertain(false);
         key.current = newIdempotencyKey();
-        if (e instanceof ApiError && e.code === 'withdrawal_approval_required') setStep('check');
+        if (e instanceof ApiError && BACK_TO_CHECK.includes(e.code)) {
+          if (e.code === 'id_number_mismatch') setIdNumber('');
+          setStep('check');
+        }
       },
       onSettled: () => { sending.current = false; },
     });
@@ -156,6 +186,8 @@ function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; registe
   }
 
   const amount = formatMoney({ minor: check.amount_minor, currency: check.currency });
+  const normalized = normalizeIdNumber(idNumber);
+  const last4 = normalized?.slice(-4) ?? '';
 
   if (step === 'receipt' && receipt) {
     return (
@@ -199,7 +231,10 @@ function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; registe
   }
 
   const expires = new Date(check.expires_at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
-  const canPay = last4.length === 4 && (!check.approval_required || approved);
+  const firstUse = check.document.first_use;
+  const canPay = normalized !== null && (!firstUse || identityChecked) && (!check.approval_required || approved);
+  const remaining = pay.error instanceof ApiError && pay.error.code === 'id_number_mismatch'
+    ? Number(pay.error.details.remaining_attempts ?? 0) : null;
 
   return (
     <section className="pos-panel stack" aria-label="Vérification du retrait">
@@ -218,20 +253,38 @@ function WithdrawalFlow({ outlet, register, back }: { outlet: PosOutlet; registe
       <Alert tone="info" title="À vérifier avant de payer">
         <p>La pièce présentée doit être une « {check.document.label} », au même nom et à la même date de naissance, et la photo doit correspondre à la personne. Sinon, ne payez pas.</p>
       </Alert>
+      {check.document.differs_from_kyc && (
+        <p className="muted small">Pièce différente de celle de la vérification d’identité du compte : le client l’a choisie pour ce retrait.</p>
+      )}
+      {firstUse && (
+        <Alert tone="warning" title="1re utilisation de cette pièce">
+          <p>Son numéro sera enregistré sur le compte du client et ne pourra plus changer. Vérifiez avec soin le nom et la date de naissance.</p>
+        </Alert>
+      )}
       {check.approval_required && (
         <ApprovalPanel outletId={outlet.id} registerId={register.id} code={code} initial={check.approval} onApprovedChange={setApproved} />
       )}
       <TextField
-        label="4 derniers caractères du numéro de la pièce"
-        hint="Chiffres ou lettres, lus sur la pièce présentée. Le numéro complet n’est jamais demandé."
-        name="id_last4"
+        label="Numéro complet de la pièce"
+        hint="Recopié depuis la pièce présentée. Le serveur le compare à celui donné par le client ; seuls les 4 derniers caractères sont gardés."
+        name="id_number"
         autoComplete="off"
         autoCapitalize="characters"
         spellCheck={false}
-        maxLength={4}
-        value={last4}
-        onChange={(e) => setLast4(cleanLast4(e.target.value))}
+        maxLength={40}
+        value={idNumber}
+        onChange={(e) => setIdNumber(cleanNumber(e.target.value))}
       />
+      {firstUse && (
+        <label className="pos-check" htmlFor="pos-identity-checked">
+          <input id="pos-identity-checked" type="checkbox" checked={identityChecked} onChange={(e) => setIdentityChecked(e.target.checked)} />
+          Nom et date de naissance vérifiés sur la pièce
+        </label>
+      )}
+      <PosErrorAlert error={pay.error} messages={WITHDRAWAL_MESSAGES} />
+      {remaining !== null && remaining > 0 && (
+        <p className="muted small">Encore {remaining} essai{remaining > 1 ? 's' : ''} ; ensuite le code sera bloqué.</p>
+      )}
       <Button className="pos-big" block disabled={!canPay}
         onClick={() => { key.current = newIdempotencyKey(); pay.reset(); setUncertain(false); setStep('confirm'); }}>Payer le retrait</Button>
       <Button variant="secondary" className="pos-big" block onClick={() => restart()}>Lire un autre code</Button>
