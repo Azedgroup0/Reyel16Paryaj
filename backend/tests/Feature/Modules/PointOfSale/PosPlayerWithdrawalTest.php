@@ -6,13 +6,16 @@ use App\Models\User;
 use App\Modules\Audit\Enums\AuditAction;
 use App\Modules\Audit\Models\AuditLog;
 use App\Modules\IdentityAccess\Enums\AccountType;
+use App\Modules\IdentityAccess\Enums\KycDocumentType;
 use App\Modules\IdentityAccess\Enums\KycStatus;
 use App\Modules\IdentityAccess\Enums\RoleSlug;
+use App\Modules\IdentityAccess\Models\KycSubmission;
 use App\Modules\Payments\Enums\PaymentDirection;
 use App\Modules\Payments\Enums\PaymentStatus;
 use App\Modules\Payments\Models\PaymentTransaction;
 use App\Modules\Payments\Services\PayoutService;
 use App\Modules\PointOfSale\Models\PosOutlet;
+use App\Modules\PointOfSale\Models\PosPlayerIdDocument;
 use App\Modules\PointOfSale\Models\PosWithdrawalCode;
 use App\Modules\PointOfSale\Services\PosPlayerWithdrawals;
 use App\Modules\PointOfSale\Services\PosWithdrawalCodes;
@@ -202,12 +205,12 @@ class PosPlayerWithdrawalTest extends TestCase
 
         // Session du site : arrêté avant la route par EnsurePosAccountScope (D-22, A2).
         $this->actingAsVerifiedAdmin($cashier)->postJson('/api/v1/payments/withdrawals/point-of-sale',
-            ['outlet_id' => $this->outlet->id, 'amount_minor' => 400_00])->assertForbidden()->assertJsonPath('error.code', 'pos_account_scope');
+            ['outlet_id' => $this->outlet->id, 'amount_minor' => 400_00, 'id_type' => 'cin', 'id_number' => 'AB123456'])->assertForbidden()->assertJsonPath('error.code', 'pos_account_scope');
 
         // Sans ce filtre, le service refuse aussi : le contrôle ne repose pas sur un seul verrou.
         $this->expectExceptionObject(new ApiException('not_a_player', 'Seul un joueur peut retirer.', 422));
         try {
-            app(PosPlayerWithdrawals::class)->request($cashier, $this->outlet, Money::ofMinor(400_00, 'HTG'));
+            app(PosPlayerWithdrawals::class)->request($cashier, $this->outlet, Money::ofMinor(400_00, 'HTG'), KycDocumentType::Cin, 'AB123456');
         } finally {
             $this->assertSame(0, PaymentTransaction::count());
         }
@@ -247,6 +250,127 @@ class PosPlayerWithdrawalTest extends TestCase
         $this->assertSame(0, LedgerEntry::where('type', LedgerEntryType::Withdrawal)->count());
         $this->assertSame(0, AuditLog::where('action', AuditAction::WithdrawalRequested->value)->count());
         $this->assertSame(1_000_00, $this->balance());
+    }
+
+    // ---------------------------------------------------------------- Pièce choisie (V2-H13, 23/12)
+
+    public function test_the_chosen_document_is_kept_without_its_full_number(): void
+    {
+        $response = $this->request(idType: 'passport', idNumber: 'rd-123 456.7')->assertCreated()
+            ->assertJsonPath('data.id_document', ['type' => 'passport', 'last4' => '4567'])
+            ->assertJsonPath('data.withdrawal.counter.id_document', ['type' => 'passport', 'last4' => '4567']);
+        $digits = str_replace(' ', '', (string) $response->json('data.code'));
+
+        $code = PosWithdrawalCode::sole();
+        $this->assertSame(KycDocumentType::Passport, $code->id_type);
+        $this->assertSame('4567', $code->id_number_last4);
+        // Numéro normalisé (espaces, tirets, points ignorés ; majuscules), gardé en empreinte seulement.
+        $this->assertSame(hash_hmac('sha256', 'RD1234567', self::KEY), $code->id_number_hash);
+        foreach (['audit_logs', 'payment_transactions', 'pos_withdrawal_codes'] as $table) {
+            $json = json_encode(DB::table($table)->get());
+            $this->assertStringNotContainsString('RD1234567', $json, $table);
+            $this->assertStringNotContainsString('1234567', $json, $table);
+            $this->assertStringNotContainsString($digits, $json, $table);
+        }
+        $this->assertArrayNotHasKey('id_number_hash', $code->toArray());
+        $this->assertArrayNotHasKey('code_encrypted', $code->toArray());
+    }
+
+    public function test_the_document_type_and_number_are_validated(): void
+    {
+        $this->request(idType: 'nif')->assertUnprocessable()->assertJsonValidationErrors('id_type', 'error.details');
+        $this->request(idType: 'selfie')->assertUnprocessable()->assertJsonValidationErrors('id_type', 'error.details');
+        $this->travel(1)->minutes(); // 5 demandes par minute au plus (throttle:payments-withdrawal)
+        $this->request(idNumber: '12')->assertUnprocessable()->assertJsonValidationErrors('id_number', 'error.details');
+        $this->request(idNumber: 'AB#12345')->assertUnprocessable()->assertJsonValidationErrors('id_number', 'error.details');
+        $this->request(idNumber: str_repeat('9', 31))->assertUnprocessable()->assertJsonValidationErrors('id_number', 'error.details');
+        $this->actingAs($this->player)->postJson('/api/v1/payments/withdrawals/point-of-sale', ['outlet_id' => $this->outlet->id, 'amount_minor' => 400_00])
+            ->assertUnprocessable()->assertJsonValidationErrors(['id_type', 'id_number'], 'error.details');
+        $this->assertSame(0, PaymentTransaction::count());
+    }
+
+    public function test_another_number_for_a_locked_type_is_refused_but_other_types_stay_open(): void
+    {
+        $this->lock('passport', 'RD1234567');
+
+        $this->request(idType: 'passport', idNumber: 'RD7654321')->assertStatus(409)
+            ->assertJsonPath('error.code', 'id_document_locked')
+            ->assertJsonPath('error.details', ['id_type' => 'passport', 'last4' => '4567']);
+        $this->assertSame(0, PaymentTransaction::count());
+        $this->assertSame(1_000_00, $this->balance());
+
+        // Le même numéro, écrit autrement, passe.
+        $reference = $this->request(idType: 'passport', idNumber: 'rd 123-4567')->assertCreated()->json('data.withdrawal.reference');
+        $this->actingAs($this->player)->postJson("/api/v1/payments/withdrawals/{$reference}/cancel", [], ['Idempotency-Key' => (string) Str::uuid()])->assertOk();
+
+        // Un autre type, jamais utilisé : n'importe quel numéro.
+        $this->request(idType: 'driving_licence', idNumber: 'PC-998877')->assertCreated();
+    }
+
+    public function test_the_player_sees_his_kyc_document_and_his_locked_numbers_masked(): void
+    {
+        KycSubmission::create(['user_id' => $this->player->id, 'document_type' => 'cin', 'status' => 'approved',
+            'decided_by' => $this->superAdmin->id, 'decided_at' => now()->subDay(), 'decision_reason' => 'Pièce lisible']);
+        $this->lock('passport', 'RD1234567');
+        PosPlayerIdDocument::create(['user_id' => User::factory()->create()->id, 'id_type' => 'cin',
+            'id_number_hash' => str_repeat('a', 64), 'id_number_last4' => '0000', 'locked_at' => now()]);
+
+        $response = $this->actingAs($this->player)->getJson('/api/v1/payments/point-of-sale/id-documents')->assertOk()
+            ->assertExactJson(['data' => [
+                'kyc_document_type' => 'cin',
+                'locked' => [['id_type' => 'passport', 'last4' => '4567', 'locked_at' => now()->toIso8601String()]],
+            ]]);
+        $this->assertStringNotContainsString(hash_hmac('sha256', 'RD1234567', self::KEY), $response->getContent());
+
+        // KYC avec un NIF : pas de présélection (le NIF n'est pas accepté au guichet).
+        $other = User::factory()->create(['kyc_status' => KycStatus::Approved]);
+        KycSubmission::create(['user_id' => $other->id, 'document_type' => 'nif', 'status' => 'approved',
+            'decided_by' => $this->superAdmin->id, 'decided_at' => now(), 'decision_reason' => 'Pièce lisible']);
+        $this->actingAs($other)->getJson('/api/v1/payments/point-of-sale/id-documents')->assertJsonPath('data.kyc_document_type', null);
+
+        config(['pos.enabled' => false]);
+        $this->actingAs($this->player)->getJson('/api/v1/payments/point-of-sale/id-documents')->assertNotFound();
+    }
+
+    public function test_the_code_stays_visible_to_the_player_only_while_the_withdrawal_waits(): void
+    {
+        $formatted = (string) $this->request(400_00)->assertCreated()->json('data.code');
+        $transaction = PaymentTransaction::sole();
+
+        $this->actingAs($this->player)->getJson('/api/v1/payments/withdrawals')
+            ->assertJsonPath('data.0.counter.code', $formatted)
+            ->assertJsonPath('data.0.counter.outlet.name', 'Delmas')
+            ->assertJsonPath('data.0.counter.id_document', ['type' => 'cin', 'last4' => '4567'])
+            ->assertJsonPath('data.0.counter.expires_at', PosWithdrawalCode::sole()->expires_at->toIso8601String());
+        $this->actingAs($this->player)->getJson("/api/v1/payments/withdrawals/{$transaction->reference}")
+            ->assertJsonPath('data.counter.code', $formatted);
+
+        // Jamais pour un autre utilisateur (le service ne le donne qu'au titulaire).
+        $this->assertNull(PosPlayerWithdrawals::details($transaction, $this->superAdmin)['code']);
+        $this->assertNull(PosPlayerWithdrawals::details($transaction, null)['code']);
+
+        // Un retrait mobile n'a pas de partie « counter ».
+        $this->actingAs($this->player)->postJson("/api/v1/payments/withdrawals/{$transaction->reference}/cancel", [], ['Idempotency-Key' => (string) Str::uuid()])
+            ->assertOk()->assertJsonPath('data.counter.code', null)->assertJsonPath('data.counter.outlet.name', 'Delmas');
+        $this->mobileWithdrawal(100_00);
+        $this->actingAs($this->player)->getJson('/api/v1/payments/withdrawals')
+            ->assertJsonMissingPath('data.0.counter')
+            ->assertJsonPath('data.1.counter.code', null);
+    }
+
+    public function test_the_code_disappears_once_expired_or_unreadable(): void
+    {
+        $this->request(400_00)->assertCreated();
+        $transaction = PaymentTransaction::sole();
+
+        // Clé de l'application changée : la liste s'affiche quand même, sans le code (toujours payable par l'empreinte).
+        DB::table('pos_withdrawal_codes')->update(['code_encrypted' => 'illisible']);
+        $this->actingAs($this->player)->getJson('/api/v1/payments/withdrawals')->assertOk()
+            ->assertJsonPath('data.0.counter.code', null)
+            ->assertJsonPath('data.0.counter.outlet.name', 'Delmas');
+
+        $this->travel(25)->hours();
+        $this->assertNull(PosPlayerWithdrawals::details($transaction->fresh(), $this->player)['code']);
     }
 
     // ---------------------------------------------------------------- Après la demande
@@ -327,10 +451,17 @@ class PosPlayerWithdrawalTest extends TestCase
         $this->assertSame(0, LedgerEntry::where('type', LedgerEntryType::Reversal)->count());
     }
 
-    private function request(int $amountMinor = 400_00, ?int $outletId = null, ?User $as = null): TestResponse
+    private function request(int $amountMinor = 400_00, ?int $outletId = null, ?User $as = null, string $idType = 'cin', string $idNumber = 'AB-1234 567'): TestResponse
     {
         return $this->actingAs($as ?? $this->player)->postJson('/api/v1/payments/withdrawals/point-of-sale',
-            ['outlet_id' => $outletId ?? $this->outlet->id, 'amount_minor' => $amountMinor]);
+            ['outlet_id' => $outletId ?? $this->outlet->id, 'amount_minor' => $amountMinor, 'id_type' => $idType, 'id_number' => $idNumber]);
+    }
+
+    /** Numéro verrouillé pour ce type, comme au premier retrait cash payé (lot 2). */
+    private function lock(string $type, string $normalized): PosPlayerIdDocument
+    {
+        return PosPlayerIdDocument::create(['user_id' => $this->player->id, 'id_type' => $type,
+            'id_number_hash' => hash_hmac('sha256', $normalized, self::KEY), 'id_number_last4' => substr($normalized, -4), 'locked_at' => now()]);
     }
 
     /** Retrait mobile déjà demandé (sans passer par le prestataire). */

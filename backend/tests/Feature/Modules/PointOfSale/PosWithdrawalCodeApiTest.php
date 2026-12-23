@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Modules\Audit\Enums\AuditAction;
 use App\Modules\Audit\Models\AuditLog;
 use App\Modules\IdentityAccess\Enums\AccountType;
+use App\Modules\IdentityAccess\Enums\KycDocumentType;
 use App\Modules\IdentityAccess\Enums\KycStatus;
 use App\Modules\IdentityAccess\Enums\RoleSlug;
 use App\Modules\IdentityAccess\Models\KycSubmission;
@@ -160,6 +161,16 @@ class PosWithdrawalCodeApiTest extends TestCase
         $this->assertSame($this->cashier->id, $log->actor_id);
         $this->assertSame(PaymentTransaction::sole()->reference, $log->metadata['pos']['reference']);
         $this->assertStringNotContainsString($code, json_encode($log->toArray()));
+    }
+
+    public function test_the_cashier_expects_the_document_chosen_by_the_player(): void
+    {
+        // KYC avec une CIN, mais le joueur a choisi son passeport pour ce retrait (V2-H13).
+        $code = app(PosWithdrawalCodes::class)->issue($this->transaction(1_000_00), $this->outlet,
+            ['type' => KycDocumentType::Passport, 'hash' => hash_hmac('sha256', 'RD1234567', self::KEY), 'last4' => '4567']);
+
+        $this->lookup($code)->assertOk()->assertJsonPath('data.document.type', 'passport');
+        $this->assertStringNotContainsString($code, json_encode(DB::table('pos_withdrawal_codes')->get()));
     }
 
     public function test_the_approval_follows_the_threshold_of_the_settings(): void

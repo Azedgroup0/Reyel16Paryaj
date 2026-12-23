@@ -3492,6 +3492,41 @@ paths:
                         address: { type: [string, "null"] }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /payments/point-of-sale/id-documents:
+    get:
+      tags: [Payments]
+      summary: "Pièces du joueur pour un retrait cash : pièce du KYC et numéros verrouillés (masqués)"
+      description: |
+        Retrait cash (V2-H13, décidé le 23/12). `kyc_document_type` : type de la pièce du dernier KYC validé, à
+        présélectionner (null si c'est un NIF, non accepté au guichet). `locked` : pour chaque type déjà utilisé pour un
+        retrait cash payé, les 4 derniers caractères du numéro verrouillé ; un autre numéro de ce type est refusé à la
+        demande (`id_document_locked`). Jamais le numéro complet ni son empreinte. 404 tant que le module PDV est coupé.
+      x-task: V2-H13
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [kyc_document_type, locked]
+                    properties:
+                      kyc_document_type: { type: [string, "null"], enum: [passport, driving_licence, cin, null] }
+                      locked:
+                        type: array
+                        items:
+                          type: object
+                          required: [id_type, last4, locked_at]
+                          properties:
+                            id_type: { type: string, enum: [passport, driving_licence, cin] }
+                            last4: { type: string, example: "4567" }
+                            locked_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /payments/withdrawals/point-of-sale:
     post:
       tags: [Payments]
@@ -3512,6 +3547,13 @@ paths:
         **Sans Idempotency-Key** : la table d'idempotence garde le corps de la réponse, donc le code en clair. Un double
         envoi reçoit `withdrawal_already_pending` ; réponse perdue : annuler le retrait et en demander un autre. Réponse
         `Cache-Control: no-store`. 5 demandes par minute (limite des retraits).
+
+        Retrait cash (V2-H13, 23/12) : `id_type` (passeport, permis de conduire ou CIN ; pas de NIF) et `id_number` de la
+        pièce que le joueur présentera au guichet. Numéro normalisé (espaces, tirets, points et barres ignorés,
+        majuscules), 4 à 30 lettres ou chiffres ; gardé en empreinte HMAC et 4 derniers caractères seulement. Si un
+        numéro est déjà verrouillé pour ce type (premier retrait cash payé avec ce type), un autre numéro est refusé
+        (`id_document_locked`, rien n'est réservé). Le code est aussi gardé chiffré : le joueur seul le revoit dans
+        `GET /payments/withdrawals` (`counter.code`) tant que le retrait attend.
       x-task: V2-H12
       security: [{ sessionCookie: [] }]
       requestBody:
@@ -3520,9 +3562,11 @@ paths:
           application/json:
             schema:
               type: object
-              required: [outlet_id, amount_minor]
+              required: [outlet_id, amount_minor, id_type, id_number]
               properties:
                 outlet_id: { type: integer, example: 1, description: "PDV ouvert (GET /payments/point-of-sale/outlets)" }
+                id_type: { type: string, enum: [passport, driving_licence, cin], description: "Pièce présentée au guichet" }
+                id_number: { type: string, maxLength: 40, example: "RD-123 4567", description: "4 à 30 lettres ou chiffres une fois normalisé" }
                 amount_minor: { type: integer, example: 250000, description: "Entier ; bornes des retraits (GET /payments/methods, withdrawal)" }
       responses:
         "201":
@@ -3534,10 +3578,15 @@ paths:
                 properties:
                   data:
                     type: object
-                    required: [withdrawal, code, expires_at, outlet]
+                    required: [withdrawal, code, expires_at, outlet, id_document]
                     properties:
                       withdrawal: { $ref: "#/components/schemas/Withdrawal" }
-                      code: { type: string, example: "123 456 7890", description: "Montré une seule fois, jamais renvoyé ensuite" }
+                      code: { type: string, example: "123 456 7890", description: "Revu ensuite par le joueur seul dans « Mes retraits » (counter.code) tant que le retrait attend" }
+                      id_document:
+                        type: object
+                        properties:
+                          type: { type: string, enum: [passport, driving_licence, cin] }
+                          last4: { type: string, example: "4567" }
                       expires_at: { type: string, format: date-time }
                       outlet:
                         type: object
@@ -3550,7 +3599,7 @@ paths:
         "403": { description: "`pos_account_scope` : compte de point de vente", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: "`withdrawal_already_pending` (details.reference) ; `outlet_not_active` : PDV inconnu ou fermé"
+          description: "`withdrawal_already_pending` (details.reference) ; `outlet_not_active` : PDV inconnu ou fermé ; `id_document_locked` : autre numéro déjà verrouillé pour ce type (details.id_type, details.last4)"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "422":
           description: |
@@ -4635,6 +4684,16 @@ components:
         cancellable: { type: boolean, description: "Vrai au statut requested (avant l'envoi au prestataire)" }
         created_at: { type: string, format: date-time }
         completed_at: { type: [string, "null"], format: date-time, description: "Versé, échoué, refusé ou annulé" }
+        counter:
+          type: [object, "null"]
+          description: |
+            Retrait en point de vente seulement (provider pos, V2-H13) ; absent pour MonCash et NatCash. `code` : renvoyé
+            au joueur seul, tant que le retrait attend et que le code n'a ni expiré ni été payé ; null sinon.
+          properties:
+            outlet: { type: [object, "null"], properties: { id: { type: string }, name: { type: string }, address: { type: [string, "null"] } } }
+            expires_at: { type: [string, "null"], format: date-time }
+            id_document: { type: [object, "null"], properties: { type: { type: string, enum: [passport, driving_licence, cin] }, last4: { type: string } } }
+            code: { type: [string, "null"], example: "123 456 7890" }
     LedgerEntry:
       type: object
       properties:
