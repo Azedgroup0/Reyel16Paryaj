@@ -146,5 +146,6 @@ Route::middleware([EnsurePosEnabled::class, 'auth:sanctum', 'active', 'mfa', Ens
 // Pas de middleware « idempotent » sur la demande : il garderait en base la réponse, donc le code en clair.
 Route::middleware([EnsurePosEnabled::class, 'auth:sanctum', 'active'])->prefix('payments')->group(function () {
     Route::get('/point-of-sale/outlets', [PosPlayerWithdrawalController::class, 'outlets']);
+    Route::get('/point-of-sale/id-documents', [PosPlayerWithdrawalController::class, 'idDocuments']);
     Route::post('/withdrawals/point-of-sale', [PosPlayerWithdrawalController::class, 'store'])->middleware('throttle:payments-withdrawal');
 });
