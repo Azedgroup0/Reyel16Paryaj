@@ -110,10 +110,17 @@ class ResultCorrectionService
         });
     }
 
-    /** Des tickets ont déjà été réglés avec le résultat de ce match : une correction doit être validée. */
+    /**
+     * Des tickets ont déjà été réglés avec le résultat de ce match : une correction doit être validée.
+     *
+     * Il faut un résultat déjà enregistré : sans lui, rien n'a été réglé. Un choix « void » d'un ticket en direct refusé
+     * (LiveAcceptanceService) ou annulé par l'admin n'est pas un règlement ; le compter bloquait le 1er résultat du match
+     * pour toujours (requestFromProvider ne corrige rien sans résultat ; incident des 21-22/12 : 9 matchs, 68 tickets).
+     */
     public function requiresApproval(Event $event): bool
     {
-        return BetSelection::where('event_id', $event->id)->where('status', '!=', BetSelectionStatus::Pending)->exists();
+        return Result::currentFor($event) !== null
+            && BetSelection::where('event_id', $event->id)->where('status', '!=', BetSelectionStatus::Pending)->exists();
     }
 
     /**
