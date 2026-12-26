@@ -199,6 +199,40 @@ class SportMonksProviderTest extends TestCase
         $this->assertSame(0, $call->cost);
     }
 
+    /**
+     * SportMonks coupe les cotes au-delà d'un volume par réponse : les matchs avec cotes sont lus par 10, page après
+     * page ; les listes sans cotes restent par 50.
+     */
+    public function test_matches_with_odds_are_read_ten_per_page_across_pages(): void
+    {
+        $page = fn (Request $r) => (int) ($r->data()['page'] ?? 0);
+        Http::fake([
+            'api.sportmonks.com/v3/football/fixtures/between/*' => function (Request $r) use ($page) {
+                if (! str_contains($r->url(), 'odds')) {
+                    return Http::response(['data' => [$this->fixture(30)], 'pagination' => ['has_more' => false]]);
+                }
+
+                return $page($r) === 1
+                    ? Http::response(['data' => [$this->fixture(10)], 'pagination' => ['has_more' => true]])
+                    : Http::response(['data' => [$this->fixture(20)], 'pagination' => ['has_more' => false]]);
+            },
+        ]);
+
+        $events = $this->provider()->events('soccer_epl');
+        $this->provider()->upcomingStarts('soccer_epl');
+
+        $this->assertSame(['10', '20'], array_map(fn ($e) => $e->externalId, $events));
+        $this->assertNotSame([], $events[1]->markets, 'Le match de la 2e page garde ses cotes.');
+
+        $withOdds = Http::recorded(fn (Request $r) => str_contains($r->url(), 'odds'))->map(fn ($pair) => $pair[0]);
+        $this->assertCount(2, $withOdds);
+        $this->assertSame(['10', '10'], $withOdds->map(fn (Request $r) => (string) $r->data()['per_page'])->values()->all());
+        $this->assertSame([1, 2], $withOdds->map($page)->values()->all());
+
+        $withoutOdds = Http::recorded(fn (Request $r) => ! str_contains($r->url(), 'odds'))->map(fn ($pair) => $pair[0]);
+        $this->assertSame(['50'], $withoutOdds->map(fn (Request $r) => (string) $r->data()['per_page'])->values()->all());
+    }
+
     public function test_the_command_syncs_the_catalogue_with_the_sportmonks_provider(): void
     {
         $this->fakeApi([$this->fixture()]);
