@@ -5,6 +5,8 @@ namespace Tests\Feature\Modules\Admin;
 use App\Models\User;
 use App\Modules\Audit\Enums\AuditAction;
 use App\Modules\Audit\Models\AuditLog;
+use App\Modules\Betting\Enums\BetSelectionStatus;
+use App\Modules\Betting\Enums\BetTicketStatus;
 use App\Modules\Betting\Models\BetTicket;
 use App\Modules\IdentityAccess\Enums\RoleSlug;
 use App\Modules\Settlement\Enums\ResultStatus;
@@ -14,6 +16,7 @@ use App\Modules\Settlement\Models\Settlement;
 use App\Modules\Settlement\Services\ResultImportService;
 use App\Modules\Settlement\Services\ResultRecorder;
 use App\Modules\SportsData\Contracts\SportsDataProvider;
+use App\Modules\SportsData\Enums\EventStatus;
 use App\Modules\SportsData\Models\Event;
 use App\Modules\SportsData\Models\Selection;
 use App\Modules\SportsData\Providers\FakeSportsDataProvider;
@@ -417,6 +420,34 @@ class ResultCorrectionApiTest extends TestCase
         // Demande « système » : n'importe quel administrateur results.approve peut la valider.
         $this->approve((string) $correction->id, $this->operations)->assertOk();
         $this->assertSame(self::BALANCE - self::STAKE, $this->balance($winner));
+    }
+
+    public function test_a_rejected_live_ticket_does_not_block_the_first_result_of_the_match(): void
+    {
+        // Incident des 21-22/12 : un ticket en direct refusé laisse un choix « void » sur le match ; le 1er résultat du
+        // fournisseur était alors pris pour une correction (sans résultat à corriger) et le match restait en cours.
+        $winner = $this->player();
+        $loser = $this->player();
+        $this->bet($winner, [['fake-1', 'home']]);
+        $this->bet($loser, [['fake-1', 'away']]);
+        $rejected = $this->bet($this->player(), [['fake-1', 'draw']]);
+        $rejected->update(['status' => BetTicketStatus::Rejected, 'rejection_reason' => 'score_changed']);
+        $rejected->selections()->update(['status' => BetSelectionStatus::Void, 'settled_at' => now()]);
+
+        $this->travelTo('2026-10-21 17:30:00');
+        $this->fake->setResult('fake-1', '2', '1');
+        $report = app(ResultImportService::class)->import('soccer_epl');
+
+        $this->assertSame(1, $report->recorded);
+        $this->assertSame(0, $report->awaitingApproval);
+        $this->assertSame(0, ResultCorrection::count());
+        $this->assertSame(EventStatus::Finished, $this->event->fresh()->status);
+        $this->assertSame(['2', '1'], [$this->event->fresh()->home_score, $this->event->fresh()->away_score]);
+
+        // Les autres tickets sont réglés ; le ticket refusé ne bouge pas.
+        $this->assertSame(self::BALANCE - self::STAKE + 210_00, $this->balance($winner));
+        $this->assertSame(self::BALANCE - self::STAKE, $this->balance($loser));
+        $this->assertSame(BetTicketStatus::Rejected, $rejected->fresh()->status);
     }
 
     public function test_the_full_history_is_visible_to_every_admin_role(): void
