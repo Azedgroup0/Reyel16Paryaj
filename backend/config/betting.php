@@ -50,6 +50,19 @@ return [
     // Mise maximale d'un ticket en direct (10 000,00 au lancement, D-20), jamais au-dessus de max_stake_minor.
     'live_max_stake_minor' => (int) env('BETTING_LIVE_MAX_STAKE_MINOR', 10_000_00),
 
+    // Fin de match (incident du 20-22/12) : le score du fournisseur a toujours un peu de retard sur le vrai match. En fin
+    // de match, ce retard suffit à parier un résultat déjà connu. Le direct d'un match de football ferme donc à cette
+    // minute de jeu estimée (46 à 90, estimée d'après l'heure de début prévue : un coup d'envoi retardé ferme plus tôt
+    // dans le vrai match, jamais plus tard). 0 = pas de minute limite (seulement le filet close_after_minutes).
+    'live_close_minute' => (int) env('BETTING_LIVE_CLOSE_MINUTE', 80),
+
+    // Score exact final en direct : coupé par défaut (cotes très hautes, cible principale de l'incident du 20-22/12).
+    'live_correct_score' => (bool) env('BETTING_LIVE_CORRECT_SCORE', false),
+
+    // Cote maximale proposée en direct (entière, 10 = 10.00). Au-delà : la sélection n'est pas proposée (score exact,
+    // marchés maison) ou le marché est suspendu (1X2, plus/moins). 0 = pas de plafond.
+    'live_max_odds' => (int) env('BETTING_LIVE_MAX_ODDS', 10),
+
     // Combinés avec une sélection en direct : non au lancement (paris simples seulement, D-20 question 4).
     'live_allow_multiple' => (bool) env('BETTING_LIVE_ALLOW_MULTIPLE', false),
 

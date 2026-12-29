@@ -48,6 +48,19 @@ class SportMonksProvider implements SportsDataProvider
     private const KEY_PREFIX = 'soccer_sm_';
 
     /**
+     * Matchs par page quand les cotes sont incluses. SportMonks coupe les cotes au-delà d'un volume par réponse : avec 50
+     * matchs par page, ceux après le 20e environ arrivaient sans aucune cote et restaient cachés au catalogue (mesuré en
+     * Production le 2026-12-26 : Premier League du 1er janvier à 0 cote par 50, 84 cotes par 10).
+     */
+    private const ODDS_PER_PAGE = 10;
+
+    /** Matchs par page sans les cotes (résultats, scores, ligues). */
+    private const PER_PAGE = 50;
+
+    /** Pages lues au plus par liste : 200 matchs par ligue avec les cotes. */
+    private const MAX_PAGES = 20;
+
+    /**
      * Marchés SportMonks → marché du catalogue. Seulement des paris que REYEL 16 sait régler : score final, ou
      * statistiques du match (1re mi-temps, corners, cartons : MarketKeys::STATISTICS, proposés seulement avec un
      * fournisseur de statistiques). Pas de paris sur les joueurs ni sur les minutes (buteurs, tirs, premier corner…).
@@ -152,7 +165,7 @@ class SportMonksProvider implements SportsDataProvider
         $fixtures = $this->pages("/football/fixtures/between/{$from}/{$to}", [
             'include' => 'participants;league.country;odds',
             'filters' => $this->filters(['fixtureLeagues' => [$leagueId], 'markets' => array_keys(self::MARKETS), 'bookmakers' => $this->bookmakers()]),
-        ], $sportKey);
+        ], $sportKey, perPage: self::ODDS_PER_PAGE);
 
         $events = [];
         foreach ($fixtures as $fixture) {
@@ -713,16 +726,16 @@ class SportMonksProvider implements SportsDataProvider
     }
 
     /**
-     * Toutes les pages d'une liste (50 par page, 10 pages au plus).
+     * Toutes les pages d'une liste ($perPage par page, MAX_PAGES pages au plus).
      *
      * @param  array<string, mixed>  $query
      * @return list<array<string, mixed>>
      */
-    private function pages(string $path, array $query, ?string $competition = null, bool $allowEmpty = false): array
+    private function pages(string $path, array $query, ?string $competition = null, bool $allowEmpty = false, int $perPage = self::PER_PAGE): array
     {
         $items = [];
-        for ($page = 1; $page <= 10; $page++) {
-            $payload = $this->get($path, $query + ['per_page' => 50, 'page' => $page], $competition, $allowEmpty);
+        for ($page = 1; $page <= self::MAX_PAGES; $page++) {
+            $payload = $this->get($path, $query + ['per_page' => $perPage, 'page' => $page], $competition, $allowEmpty);
             $data = $payload['data'] ?? [];
             if (! is_array($data) || ! array_is_list($data)) {
                 throw new SportsDataException(SportsDataException::INVALID_RESPONSE, 'Réponse SportMonks inattendue (liste attendue).');
