@@ -174,6 +174,25 @@ describe('jeu responsable du joueur', () => {
     await waitFor(() => expect(currentQueryClient().getQueryData(['me'])).toBeNull());
     expect(currentQueryClient().getQueryData(['wallet'])).toBeUndefined();
   });
+
+  it('quitte la confirmation sans planter quand window.scrollTo renvoie une Promise (Chrome récent)', async () => {
+    // Chromium 156 : window.scrollTo() renvoie une Promise. Renvoyée par un effet, React la prenait pour sa fonction de nettoyage.
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation((() => Promise.resolve()) as unknown as typeof window.scrollTo);
+    try {
+      mockApi({ ...base, 'GET /me': { status: 401, body: { error: { code: 'unauthenticated', message: 'Non connecté.' } } } });
+
+      const router = renderApp('/auto-exclusion');
+      expect(await screen.findByRole('heading', { level: 1, name: 'Votre auto-exclusion est enregistrée' })).toBeInTheDocument();
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0 });
+
+      await userEvent.click(screen.getByRole('link', { name: 'Conseils et aide' }));
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Jeu responsable' })).toBeInTheDocument();
+      expect(router.state.location.pathname).toBe('/jeu-responsable');
+    } finally {
+      scrollTo.mockRestore();
+    }
+  });
 });
 
 describe('limites de dépôt (V2-B06)', () => {
