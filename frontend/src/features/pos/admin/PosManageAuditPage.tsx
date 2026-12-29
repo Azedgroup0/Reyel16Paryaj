@@ -5,6 +5,7 @@ import { DataTable, type Column } from '../../../shared/components/DataTable';
 import { ErrorAlert } from '../../../shared/components/ErrorAlert';
 import { Pagination } from '../../../shared/components/Pagination';
 import { useOutletAudit, useOutletRegisters, useOutletStaff, type OutletAuditEntry } from './api';
+import { auditDetails } from './auditDetails';
 import { PeriodFields } from './PeriodFields';
 import { validPeriod } from './period';
 import { useManagedOutlet } from './useManagedOutlet';
@@ -41,19 +42,12 @@ const ACTION_LABELS: Record<string, string> = {
   'pos.staff_status_changed': 'Caissier activé ou désactivé',
   'pos.outlet_status_changed': 'Statut du point de vente changé',
   'pos.outlet_admin_changed': 'Admin du point de vente changé',
+  'pos.outlet_created': 'Point de vente créé',
   'pos.outlet_updated': 'Point de vente modifié',
+  'pos.statistics_exported': 'Statistiques exportées (Excel)',
 };
 
 const RESULT_LABELS: Record<string, string> = { success: 'Réussi', refused: 'Refusé', failed: 'Échec' };
-
-/** Avant → après, en clair (valeurs simples ; le reste en JSON). */
-function changes(entry: OutletAuditEntry): string | null {
-  const keys = [...new Set([...Object.keys(entry.before ?? {}), ...Object.keys(entry.after ?? {})])];
-  if (keys.length === 0) return null;
-  const show = (v: unknown) => (v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-
-  return keys.map((k) => `${k} : ${show(entry.before?.[k])} → ${show(entry.after?.[k])}`).join(' ; ');
-}
 
 type Filters = { action: string; registerId: string; actorId: string; reference: string; from: string; to: string };
 
@@ -79,6 +73,7 @@ export function PosManageAuditPage() {
   });
   const pending = !sameFilters(draft, applied);
   const set = (key: keyof Filters) => (value: string) => setDraft((d) => ({ ...d, [key]: value }));
+  const staffName = (id: string) => staff.data?.find((c) => c.id === id)?.name ?? null;
 
   function apply(e: FormEvent) {
     e.preventDefault();
@@ -114,7 +109,7 @@ export function PosManageAuditPage() {
         <div className="cell-stack small">
           {e.reference && <span className="mono">{e.reference}</span>}
           {e.reason && <span>Motif : {e.reason}</span>}
-          {changes(e) && <span className="muted">{changes(e)}</span>}
+          {auditDetails(e, outlet.currency, staffName).map((line, i) => <span key={i} className="muted">{line}</span>)}
         </div>
       ),
     },

@@ -330,7 +330,7 @@ describe('audit du PDV', { timeout: 15_000 }, () => {
     renderApp('/pos/outlets/1/manage/audit');
     const table = await screen.findByRole('table', { name: 'Journal d’audit du point de vente' }, { timeout: 8000 });
     expect(within(table).getByText('Caisse créée')).toBeInTheDocument();
-    expect(within(table).getByText(/name : — → caisse C2/)).toBeInTheDocument();
+    expect(within(table).getByText('Nom : caisse C2')).toBeInTheDocument();
     expect(calls(fetchMock, 'GET', `${O}/audit-logs`)).toHaveLength(1);
 
     fireEvent.focus(window);
@@ -341,6 +341,49 @@ describe('audit du PDV', { timeout: 15_000 }, () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Actualiser' }));
     await waitFor(() => expect(calls(fetchMock, 'GET', `${O}/audit-logs`)).toHaveLength(2));
+  });
+  it('détails en clair : libellés français, gourdes au lieu de centimes, champs changés seulement', async () => {
+    const entry = (id: string, action: string, before: Record<string, unknown> | null, after: Record<string, unknown> | null) =>
+      ({ ...auditEntry, id, action, register: { id: '10', code: 'C1' }, before, after });
+    mockApi({
+      ...base(),
+      [`GET ${O}/audit-logs`]: {
+        status: 200,
+        body: page([
+          // Valeurs telles que le serveur les écrit (centimes, codes, numéros de compte).
+          entry('201', 'pos.session_closed', null, { cashier_id: 15, counted_minor: 590_000, expected_minor: 600_000, difference_minor: -10_000, tolerance_minor: 5_000, close_alert: true }),
+          entry('202', 'pos.assignment_changed', { operations: ['deposit'] }, { operations: ['deposit', 'withdrawal'], user_id: 17 }),
+          entry('203', 'pos.register_updated', { code: 'C1', name: 'Guichet', status: 'active', print_profile: 'desktop_80' }, { code: 'C1', name: 'Guichet', status: 'active', print_profile: 'h10_58' }),
+          entry('204', 'pos.deposit', null, { reference: 'POS-20261224-AAAA', amount_minor: 75_000, currency: 'HTG', session_id: 5 }),
+          entry('205', 'pos.statistics_exported', null, null),
+        ]),
+      },
+    });
+    renderApp('/pos/outlets/1/manage/audit');
+    const table = await screen.findByRole('table', { name: 'Journal d’audit du point de vente' }, { timeout: 8000 });
+    const row = (n: number) => within(table).getAllByRole('row')[n];
+    const cell = (n: number) => (row(n).textContent ?? '').replace(/[\u00a0\u202f]/g, ' ');
+
+    expect(cell(1)).toContain('Caissier : Jean Caissier');
+    expect(cell(1)).toContain('Espèces comptées : 5 900,00 HTG');
+    expect(cell(1)).toContain('Espèces attendues : 6 000,00 HTG');
+    expect(cell(1)).toMatch(/Écart : [-−]100,00 HTG/);
+    expect(cell(1)).toContain('Tolérance : 50,00 HTG');
+    expect(cell(1)).toContain('Alerte d’écart : Oui');
+    expect(cell(1)).not.toMatch(/_minor|590000/);
+
+    expect(cell(2)).toContain('Opérations : Dépôt → Dépôt, Retrait');
+    expect(cell(2)).toContain('Caissier : Marie Caissière');
+
+    // Modification : seul le profil d'impression a changé.
+    expect(cell(3)).toContain('Impression : Imprimante de bureau 80 mm → ');
+    expect(cell(3)).not.toContain('Code :');
+    expect(cell(3)).not.toContain('Statut :');
+
+    expect(cell(4)).toContain('Montant : 750,00 HTG');
+    expect(cell(4)).not.toMatch(/session_id|currency|Devise/);
+
+    expect(within(row(5)).getByText('Statistiques exportées (Excel)')).toBeInTheDocument();
   });
   it('les filtres partent ensemble avec « Appliquer » : une recherche = une seule lecture journalisée', async () => {
     const fetchMock = mockApi({ ...base(), [`GET ${O}/audit-logs`]: { status: 200, body: page([auditEntry]) } });
