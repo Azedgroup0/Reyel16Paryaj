@@ -17,9 +17,12 @@ use Illuminate\Support\Collection;
  *
  * Un marché d'un match en cours n'est ouvert que si TOUT est vrai (sinon « suspendu », avec le motif) :
  *  - paris en direct autorisés (betting.allow_live, le coupe-circuit) ;
- *  - football, 1X2, plus/moins, score exact final ou marché maison R16, marché ouvert (pas suspendu par un administrateur) ;
- *  - match pas fini : pas de minute limite, les paris restent ouverts temps additionnel compris jusqu'au résultat
- *    final ; fermé seulement close_after_minutes après l'heure de début prévue (filet de sécurité) ;
+ *  - football, 1X2, plus/moins, score exact final (si betting.live_correct_score) ou marché maison R16, marché ouvert
+ *    (pas suspendu par un administrateur) ;
+ *  - avant la minute de jeu betting.live_close_minute (80 par défaut, incident du 20-22/12 : en fin de match, le retard
+ *    du score du fournisseur permettait de parier un résultat déjà connu) ; filet : close_after_minutes après l'heure
+ *    de début prévue ;
+ *  - cote au plus betting.live_max_odds (10 par défaut) ;
  *  - score reçu il y a moins de max_score_age_seconds (sans score depuis score_unavailable_close_seconds : fermé), et
  *    pas de changement de score depuis moins de action_suspension_seconds (10 s, levée d'elle-même ensuite) ;
  *  - issue pas déjà acquise ni trop probable (max_probability) ;
@@ -98,7 +101,31 @@ class LiveOddsService
      */
     public static function marketKeys(): array
     {
-        return HouseMarkets::enabled() ? [...self::MARKETS, ...HouseMarkets::KEYS] : self::MARKETS;
+        $keys = (bool) config('betting.live_correct_score')
+            ? self::MARKETS
+            : array_values(array_diff(self::MARKETS, [self::CORRECT_SCORE]));
+
+        return HouseMarkets::enabled() ? [...$keys, ...HouseMarkets::KEYS] : $keys;
+    }
+
+    /**
+     * Minute de jeu à laquelle le direct d'un match ferme (betting.live_close_minute, 46 à 90), ou null sans limite
+     * (0). Incident du 20-22/12 : en fin de match, le retard du score du fournisseur permettait de parier un résultat
+     * déjà connu.
+     */
+    public static function closeMinute(): ?int
+    {
+        $minute = (int) config('betting.live_close_minute', 80);
+
+        return $minute <= 0 ? null : max(46, min(90, $minute));
+    }
+
+    /** Cote maximale proposée en direct (betting.live_max_odds), ou null sans plafond (0). */
+    public static function maxOdds(): ?int
+    {
+        $max = (int) config('betting.live_max_odds', 10);
+
+        return $max <= 0 ? null : $max;
     }
 
     /** Match en cours : ses cotes viennent du modèle, pas de la base. */
@@ -120,6 +147,9 @@ class LiveOddsService
         if (! str_starts_with($sportKey, 'soccer') || (! $house && ! in_array($market->key, self::MARKETS, true))) {
             return LiveQuote::closed(self::NOT_AVAILABLE);
         }
+        if ($market->key === self::CORRECT_SCORE && ! (bool) config('betting.live_correct_score')) {
+            return LiveQuote::closed(self::NOT_AVAILABLE);
+        }
         if ($market->status !== MarketStatus::Open) {
             return LiveQuote::closed(self::SUSPENDED);
         }
@@ -132,10 +162,10 @@ class LiveOddsService
         $home = (int) $event->home_score;
         $away = (int) $event->away_score;
         if ($market->key === self::CORRECT_SCORE) {
-            return $this->correctScoreQuote($market, $event, $sportKey, $home, $away, $now);
+            return $this->capped($market, $this->correctScoreQuote($market, $event, $sportKey, $home, $away, $now));
         }
         if ($house) {
-            return $this->houseQuote($market, $event, $home, $away, $now);
+            return $this->capped($market, $this->houseQuote($market, $event, $home, $away, $now));
         }
 
         $line = $market->line === null ? null : (float) $market->line;
@@ -175,7 +205,27 @@ class LiveOddsService
             $odds[$selection->key] = $value;
         }
 
-        return new LiveQuote(true, null, $odds);
+        return $this->capped($market, new LiveQuote(true, null, $odds));
+    }
+
+    /**
+     * Cote maximale du direct (betting.live_max_odds). Score exact et marchés maison : une sélection plus cotée n'est
+     * pas proposée (plus aucune : marché non disponible). 1X2 et plus/moins : toutes leurs issues restent affichées,
+     * une seule trop cotée suspend donc le marché (issue presque jouée).
+     */
+    private function capped(Market $market, LiveQuote $quote): LiveQuote
+    {
+        $max = self::maxOdds();
+        if (! $quote->open || $max === null) {
+            return $quote;
+        }
+
+        $kept = array_filter($quote->odds, fn (string $odds) => (float) $odds <= $max);
+        if ($market->key === self::CORRECT_SCORE || HouseMarkets::isHouse($market->key)) {
+            return $kept === [] ? LiveQuote::closed(self::NOT_AVAILABLE) : new LiveQuote(true, null, $kept);
+        }
+
+        return count($kept) === count($quote->odds) ? $quote : LiveQuote::closed(self::DECIDED);
     }
 
     /**
@@ -313,9 +363,16 @@ class LiveOddsService
     {
         $config = config('sports_data.live_model');
 
-        // Pas de minute limite : temps additionnel compris, on parie jusqu'au résultat final (le match passe alors en
-        // « terminé »). Seul filet : bien après l'heure de fin possible, le direct est fermé, score relu ou non.
-        if (LiveOddsModel::elapsedMinutes($event->starts_at, $now) >= self::closeAfterMinutes()) {
+        // Fin du direct à la minute de jeu betting.live_close_minute (80 par défaut), estimée d'après l'heure de début
+        // prévue comme la minute affichée (LiveOddsModel::minute) : un coup d'envoi retardé ferme plus tôt dans le vrai
+        // match, jamais plus tard. Filet en plus : bien après l'heure de fin possible, fermé, score relu ou non.
+        $elapsed = LiveOddsModel::elapsedMinutes($event->starts_at, $now);
+        $closeMinute = self::closeMinute();
+        if ($closeMinute !== null
+            && $elapsed >= LiveOddsModel::FIRST_HALF_MINUTES + LiveOddsModel::BREAK_MINUTES + $closeMinute - 46) {
+            return self::CLOSING;
+        }
+        if ($elapsed >= self::closeAfterMinutes()) {
             return self::CLOSING;
         }
 

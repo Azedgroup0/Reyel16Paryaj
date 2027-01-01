@@ -10,7 +10,10 @@ export function SelfExclusionDonePage() {
     : null;
 
   // Le formulaire était en bas de l'espace joueur : la confirmation commence en haut.
-  useEffect(() => window.scrollTo({ top: 0 }), []);
+  // Entre accolades : dans un Chrome récent, scrollTo renvoie une Promise, que React prendrait pour la fonction de nettoyage.
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, []);
 
   return (
     <section className="not-found">

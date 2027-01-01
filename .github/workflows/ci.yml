@@ -162,6 +162,10 @@ jobs:
       LOTTERY_ENABLED: "true"
       LOTTERY_SALES_ENABLED: "true"
       LOTTERY_PROVIDER: fake
+      # Points de vente (V2-H23) : module allumé pour ce job seulement (parcours du caissier, e2e/tests/caissier.spec.ts).
+      PDV_ENABLED: "true"
+      # Lecture d'un code de retrait au guichet (aucun paiement : « Payer le retrait » n'existe pas encore).
+      PAYMENTS_WITHDRAWALS_ENABLED: "true"
       PHP_CLI_SERVER_WORKERS: 4
       E2E_BASE_URL: http://localhost:4173
       E2E_ARTISAN: php backend/artisan
@@ -188,6 +192,8 @@ jobs:
           composer install --no-interaction --prefer-dist --no-progress
           cp .env.example .env
           php artisan key:generate
+          # Clé des codes de retrait, jetable, propre à ce job (jamais dans le dépôt).
+          sed -i "s/^POS_CODE_KEY=.*/POS_CODE_KEY=$(openssl rand -hex 32)/" .env
           php artisan migrate --force --seed
           php artisan serve --host=127.0.0.1 --port=8000 > ../backend-serve.log 2>&1 &
 
