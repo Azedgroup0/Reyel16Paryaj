@@ -9,7 +9,9 @@ import { TextField } from '../../../shared/components/TextField';
 import { formatMoney } from '../../../shared/format/money';
 import { parseStakeMinor, sanitizeStake } from '../../betting/slip/stake';
 import { useDepositMethods } from '../api/deposits';
-import { WITHDRAWAL_STATUS_LABELS, isInProgress, useCancelWithdrawal, useRequestWithdrawal, useWithdrawals, type Withdrawal } from '../api/withdrawals';
+import { formatDateTime, maskedIdDocument, useCashOutlets } from '../api/pointOfSale';
+import { WITHDRAWAL_STATUS_LABELS, isCashWithdrawal, isInProgress, useCancelWithdrawal, useRequestWithdrawal, useWithdrawals, type Withdrawal } from '../api/withdrawals';
+import { CashWithdrawal } from './CashWithdrawal';
 import { KycRequiredAlert } from './KycRequiredAlert';
 import { MethodChosen, MethodPicker, MethodPickerSkeleton, useChosenMethod } from './MethodPicker';
 import { QuickAmounts, type QuickAmount } from './QuickAmounts';
@@ -58,13 +60,17 @@ function LatestWithdrawal({ w }: { w: Withdrawal }) {
 
 function WithdrawalRow({ w }: { w: Withdrawal }) {
   const cancel = useCancelWithdrawal();
+  const cash = isCashWithdrawal(w) ? w.counter ?? null : null;
 
   return (
     <li>
       <span>
-        <strong>{w.method_label} · {formatRecipient(w.recipient)}</strong>
+        <strong>{cash ? `Cash · ${cash.outlet?.name ?? 'point de vente'}` : `${w.method_label} · ${formatRecipient(w.recipient)}`}</strong>
         <span className="muted small">{new Date(w.created_at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</span>
-        <span className={`op-status op-status-${WITHDRAWAL_TONES[w.status]}`}>{WITHDRAWAL_STATUS_LABELS[w.status]}</span>
+        {cash?.code && <span className="cash-row-code">Code : <strong className="mono">{cash.code}</strong></span>}
+        {cash?.code && cash.id_document && <span className="muted small">Pièce : {maskedIdDocument(cash.id_document.type, cash.id_document.last4)}</span>}
+        {cash?.code && cash.expires_at && <span className="muted small">À retirer avant le {formatDateTime(cash.expires_at)}</span>}
+        <span className={`op-status op-status-${WITHDRAWAL_TONES[w.status]}`}>{cash && w.status === 'requested' ? 'En attente au guichet' : WITHDRAWAL_STATUS_LABELS[w.status]}</span>
       </span>
       <span className="withdrawal-side">
         <MoneyText value={w.amount} />
@@ -88,6 +94,7 @@ export function WithdrawalCard({ accountId, phone, currency, balance, frozen, on
   accountId?: string; phone?: string; currency: string; balance?: Money; frozen: boolean; onClose?: () => void;
 }) {
   const config = useDepositMethods();
+  const cashOutlets = useCashOutlets();
   const withdrawals = useWithdrawals();
   const request = useRequestWithdrawal();
   const [amount, setAmount] = useState('');
@@ -96,9 +103,12 @@ export function WithdrawalCard({ accountId, phone, currency, balance, frozen, on
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
 
   const settings = config.data?.withdrawal;
-  const open = !!settings?.methods.length;
-  // Plusieurs portefeuilles (MonCash, NatCash) : le joueur choisit lui-même ; un seul : choisi d'office.
-  const chosen = settings?.methods.find((m) => m.method === method) ?? (settings?.methods.length === 1 ? settings.methods[0]! : null);
+  // Retrait en espèces dans un point de vente (V2-H13) : proposé seulement si le module des PDV répond.
+  const cashOutletList = cashOutlets.data ?? null;
+  const open = !!settings && (settings.methods.length > 0 || !!cashOutletList);
+  const cashChosen = method === 'cash' && !!cashOutletList;
+  // Plusieurs moyens (MonCash, NatCash, Cash) : le joueur choisit lui-même ; un seul portefeuille sans Cash : choisi d'office.
+  const chosen = cashChosen ? null : settings?.methods.find((m) => m.method === method) ?? (settings?.methods.length === 1 && !cashOutletList ? settings.methods[0]! : null);
   const wallet = number ?? phone ?? '';
   const recipient = localNumber(wallet);
   const phoneValid = recipient !== null;
@@ -158,6 +168,11 @@ export function WithdrawalCard({ accountId, phone, currency, balance, frozen, on
 
         {open && (frozen ? (
           <p className="muted small">Les retraits sont indisponibles tant que votre solde est gelé.</p>
+        ) : cashChosen ? (
+          <>
+            <MethodChosen option={{ key: 'cash', label: 'Cash' }} verb="Retrait en" onChange={() => setMethod(null)} />
+            <CashWithdrawal outlets={cashOutletList} currency={currency} balance={balance} min={settings?.min_amount} max={settings?.max_amount} pending={pending} />
+          </>
         ) : chosen === null ? (
           <>
             {pending && (
@@ -167,9 +182,9 @@ export function WithdrawalCard({ accountId, phone, currency, balance, frozen, on
             )}
             <MethodPicker
               title="Recevoir sur"
-              options={settings.methods.map((m) => ({ key: m.method, label: m.label }))}
+              options={[...(settings?.methods ?? []).map((m) => ({ key: m.method, label: m.label })), ...(cashOutletList ? [{ key: 'cash', label: 'Cash' }] : [])]}
               onPick={setMethod}
-              describe={() => 'Versement sur votre numéro'}
+              describe={(o) => (o.key === 'cash' ? 'En espèces dans un point de vente' : 'Versement sur votre numéro')}
             />
           </>
         ) : (
@@ -177,7 +192,7 @@ export function WithdrawalCard({ accountId, phone, currency, balance, frozen, on
             <MethodChosen
               option={{ key: chosen.method, label: chosen.label }}
               verb="Retrait sur"
-              onChange={settings.methods.length > 1 ? () => setMethod(null) : undefined}
+              onChange={settings!.methods.length > 1 || cashOutletList ? () => setMethod(null) : undefined}
             />
             {latest && <LatestWithdrawal w={latest} />}
             {pending && !latest && (

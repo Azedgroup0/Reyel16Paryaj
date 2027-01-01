@@ -60,7 +60,7 @@ Benginio garde ce qui touche à l'argent, au serveur et aux secrets. **Chacun re
 | Tâche | Raison |
 |---|---|
 | Mise en Production de `develop` (A2 à A7, jour J, PDV pilote) : [plan](ops/mise-en-production-pdv.md) | Accès au serveur, secrets, approbation des déploiements |
-| V2-H12 1re partie (circuit de retrait), puis « Payer le retrait » | Argent réel ; V2-H13 (écran du joueur) confiée à Vaillant |
+| V2-H12 1re partie (circuit de retrait), puis « Payer le retrait » et V2-H13 (écran du joueur) | Argent réel ; relecture par Vaillant |
 | Staging séparé | Serveur, coût ; condition de V2-H14 |
 | V2-H14 à V2-H18 (paris, gains, annulations au guichet) | Cœur de l'argent ; relecture par Vaillant |
 | Plop Plop, revendeurs (D-23) | Secrets et argent |
@@ -94,7 +94,7 @@ Benginio garde ce qui touche à l'argent, au serveur et aux secrets. **Chacun re
 | V2-H10 | Règle d'autorisation § 5.1, idempotence, verrous | H07, H09 | #408 | ✅ Fusionnée |
 | V2-H11 | Dépôt au guichet | H10 | #409 | ✅ Fusionnée |
 | V2-H12 | Retrait en point de vente par code (§ 2.4, § 2.5) | H10 | #414, #421, #422, #426 | 🔄 2e partie a fusionnée : codes, lecture au guichet, anti-essais, écran Retrait, levée du blocage par l'Admin PDV, validation au-delà du seuil. 1re partie (demande du joueur, circuit commun des retraits) : branche `feature/pdv-h12-1-retrait-guichet`. **Reste** : 2e partie b (« Payer le retrait ») |
-| V2-H13 | Écran joueur « Retrait en point de vente » | H12 1re partie | | ⏳ Après la fusion de H12 1re partie ; confiée à **Vaillant** |
+| V2-H13 | Écran joueur « Retrait en point de vente » (bouton Cash, KYC, PDV, pièce, code) | H12 1re partie | | 🔄 Codée par Benginio le 01/01 (branche `feature/pdv-h13-ecran-joueur`, partie de H12 1re partie), relue par Vaillant |
 | V2-H14 | Adaptation du module des paris (vente au nom d'un PDV) | H10, accord de Rubly | #416 (note, ouverte) | ⏳ Bloquée : cœur de l'argent, Staging + relecteur externe + accord écrit du propriétaire |
 | V2-H15 | Pari au guichet, QR code | H14 | | ⏳ Bloquée (H14) |
 | V2-H16 | Impression navigateur : 80 mm, POS H10 58 mm, A4 | H15 | #413 | 🔄 1re partie fusionnée (reçu de dépôt, ticket de test) ; tickets de pari après H15 |

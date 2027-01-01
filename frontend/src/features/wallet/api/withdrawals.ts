@@ -21,7 +21,20 @@ export type Withdrawal = {
   cancellable: boolean;
   created_at: string;
   completed_at: string | null;
+  /**
+   * Retrait en point de vente (provider « pos », V2-H13) : PDV, expiration, pièce choisie (numéro masqué) et code,
+   * ce dernier seulement tant que le retrait attend.
+   */
+  counter?: {
+    outlet: { id: string; name: string; address: string | null } | null;
+    expires_at: string | null;
+    id_document: { type: string; last4: string } | null;
+    code: string | null;
+  } | null;
 };
+
+/** Retrait en espèces dans un point de vente. */
+export const isCashWithdrawal = (w: Withdrawal) => w.provider === 'pos';
 
 export const WITHDRAWAL_STATUS_LABELS: Record<WithdrawalStatus, string> = {
   requested: 'En attente de versement',
