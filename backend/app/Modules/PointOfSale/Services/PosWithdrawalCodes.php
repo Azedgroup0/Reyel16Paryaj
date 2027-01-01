@@ -30,8 +30,9 @@ use LogicException;
 /**
  * Codes de retrait en point de vente (V2-H12, 2e partie a, spec § 2.5, G4).
  *
- * - Création (issue) : 10 chiffres au hasard, renvoyés une seule fois ; seule l'empreinte HMAC-SHA256 (clé POS_CODE_KEY)
- *   est gardée. Valable dans le PDV choisi seulement, jusqu'à l'expiration fixée par le Super Admin (PosSettings).
+ * - Création (issue) : 10 chiffres au hasard ; vérifiés par leur empreinte HMAC-SHA256 (clé POS_CODE_KEY), et gardés
+ *   aussi chiffrés (clé de l'application) pour que le joueur seul les revoie dans « Mes retraits » (23/12), avec la
+ *   pièce qu'il a choisie (V2-H13). Valable dans le PDV choisi seulement, jusqu'à l'expiration fixée par le Super Admin (PosSettings).
  *   Appelée par la demande de retrait du joueur (V2-H12, 1re partie, circuit de retrait de Rubly).
  * - Lecture au guichet (lookup) : conditions 1 à 6 du § 5.1 pour l'opération « retrait », interrupteur des retraits
  *   (G3), puis le code. Code faux, d'un autre PDV, expiré, payé ou dont le retrait n'est plus en attente : une seule
@@ -60,12 +61,14 @@ class PosWithdrawalCodes
     ) {}
 
     /**
-     * Crée le code d'un retrait en attente, pour le PDV choisi par le joueur. Le code en clair n'existe qu'ici : il est
-     * renvoyé pour être affiché une fois au joueur, jamais enregistré ni journalisé.
+     * Crée le code d'un retrait en attente, pour le PDV choisi par le joueur. Le code n'est jamais enregistré en clair ni
+     * journalisé : empreinte pour la lecture au guichet, version chiffrée pour l'affichage au joueur seul.
+     *
+     * @param  array{type: KycDocumentType, hash: string, last4: string}|null  $idDocument  pièce choisie par le joueur
      *
      * @throws ApiException withdrawal_codes_unavailable | outlet_not_active | currency_not_supported
      */
-    public function issue(PaymentTransaction $transaction, PosOutlet $outlet): string
+    public function issue(PaymentTransaction $transaction, PosOutlet $outlet, ?array $idDocument = null): string
     {
         $key = self::key() ?? throw self::unavailable();
 
@@ -93,7 +96,11 @@ class PosWithdrawalCodes
                     'payment_transaction_id' => $transaction->id,
                     'outlet_id' => $outlet->id,
                     'code_hash' => self::hash($code, $key),
+                    'code_encrypted' => $code,
                     'expires_at' => $expiresAt,
+                    'id_type' => $idDocument['type'] ?? null,
+                    'id_number_hash' => $idDocument['hash'] ?? null,
+                    'id_number_last4' => $idDocument['last4'] ?? null,
                 ]);
 
                 return $code;
@@ -163,9 +170,11 @@ class PosWithdrawalCodes
             /** @var PosWithdrawalCode $found */
             $transaction = $found->transaction;
             $customer = User::with('profile')->find($transaction->user_id);
-            $documentType = $customer === null ? null : self::validatedDocument($customer);
+            $kycDocument = $customer === null ? null : self::validatedDocument($customer);
+            // Pièce attendue : celle choisie par le joueur à la demande (V2-H13) ; celle du KYC pour un code plus ancien.
+            $documentType = $found->id_type ?? $kycDocument;
 
-            if ($customer === null || $documentType === null || $customer->kyc_status !== KycStatus::Approved
+            if ($customer === null || $kycDocument === null || $customer->kyc_status !== KycStatus::Approved
                 || ! PosCustomers::eligible($customer, $outlet->currency)) {
                 return ['unavailable' => true];
             }
@@ -400,14 +409,14 @@ class PosWithdrawalCodes
     }
 
     /** Clé dédiée (G4), d'au moins 32 caractères ; sans elle, aucun code n'est créé ni lu. */
-    private static function key(): ?string
+    public static function key(): ?string
     {
         $key = config('pos.withdrawal_codes.key');
 
         return is_string($key) && strlen($key) >= 32 ? $key : null;
     }
 
-    private static function unavailable(): ApiException
+    public static function unavailable(): ApiException
     {
         return new ApiException('withdrawal_codes_unavailable', __('Le retrait en point de vente n\'est pas disponible pour le moment.'), 503);
     }

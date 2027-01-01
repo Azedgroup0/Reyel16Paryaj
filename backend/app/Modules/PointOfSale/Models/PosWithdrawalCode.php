@@ -2,6 +2,7 @@
 
 namespace App\Modules\PointOfSale\Models;
 
+use App\Modules\IdentityAccess\Enums\KycDocumentType;
 use App\Modules\Payments\Models\PaymentTransaction;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -10,7 +11,9 @@ use LogicException;
 
 /**
  * Code de retrait en point de vente (V2-H12, spec § 2.5) : rattaché à une transaction du circuit de retrait des joueurs,
- * qui porte le montant, le joueur et l'état. Seule l'empreinte du code est gardée (HMAC-SHA256, G4). Écrit seulement
+ * qui porte le montant, le joueur et l'état. Le code est vérifié par son empreinte (HMAC-SHA256, G4) et gardé chiffré
+ * (clé de l'application) pour que le joueur seul le revoie tant que le retrait attend (23/12). Pièce choisie par le
+ * joueur à la demande : type, empreinte du numéro et 4 derniers caractères (V2-H13). Écrit seulement
  * par PosWithdrawalCodes. Jamais supprimé ; payé une seule fois (V2-H12, 2e partie b).
  *
  * @property int $id
@@ -22,6 +25,10 @@ use LogicException;
  * @property int|null $paid_by
  * @property int|null $counter_operation_id
  * @property string|null $id_last4
+ * @property string|null $code_encrypted code en clair une fois déchiffré (cast encrypted)
+ * @property KycDocumentType|null $id_type pièce choisie par le joueur à la demande
+ * @property string|null $id_number_hash
+ * @property string|null $id_number_last4
  * @property Carbon|null $paid_at
  * @property Carbon $created_at
  * @property-read PaymentTransaction $transaction
@@ -31,14 +38,16 @@ class PosWithdrawalCode extends Model
 {
     public const UPDATED_AT = null;
 
-    protected $fillable = ['payment_transaction_id', 'outlet_id', 'code_hash', 'expires_at'];
+    protected $fillable = ['payment_transaction_id', 'outlet_id', 'code_hash', 'expires_at', 'code_encrypted', 'id_type', 'id_number_hash', 'id_number_last4'];
 
-    protected $hidden = ['code_hash'];
+    protected $hidden = ['code_hash', 'code_encrypted', 'id_number_hash'];
 
     protected function casts(): array
     {
         return [
             'expires_at' => 'datetime',
+            'code_encrypted' => 'encrypted',
+            'id_type' => KycDocumentType::class,
             'paid_at' => 'datetime',
             'created_at' => 'datetime',
         ];
@@ -48,7 +57,7 @@ class PosWithdrawalCode extends Model
     {
         static::deleting(fn () => throw new LogicException('Un code de retrait ne se supprime jamais.'));
         static::updating(function (self $code) {
-            if ($code->getOriginal('paid_at') !== null || $code->isDirty(['payment_transaction_id', 'outlet_id', 'code_hash', 'expires_at'])) {
+            if ($code->getOriginal('paid_at') !== null || $code->isDirty(['payment_transaction_id', 'outlet_id', 'code_hash', 'expires_at', 'code_encrypted', 'id_type', 'id_number_hash', 'id_number_last4'])) {
                 throw new LogicException('Un code de retrait ne change pas ; il est payé une seule fois.');
             }
         });
