@@ -3010,3 +3010,8 @@ a.match-line-teams:hover { color: var(--brand); }
 .site-footer { content-visibility: auto; contain-intrinsic-size: auto 640px; }
 /* Coquille de démarrage d'index.html : même logo que l'en-tête de React (adresse fixe, préchargée). */
 .boot-logo { background-image: url('/brand/reyel16-logo-officiel-sm.jpg'); }
+
+/* Retrait en espèces dans un point de vente (V2-H13) : code à présenter au guichet. */
+.cash-code { margin: 0.25rem 0; padding: 0.75rem; text-align: center; font-size: 1.6rem; letter-spacing: 0.08em; background: var(--surface); border: 1px dashed var(--border); border-radius: 14px; }
+.cash-details { margin: 0; padding-left: 1.1rem; }
+.cash-row-code { font-size: 0.95rem; }

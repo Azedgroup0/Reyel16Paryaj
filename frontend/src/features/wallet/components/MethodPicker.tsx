@@ -3,12 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import { Icon } from '../../../shared/components/Icon';
 import moncashLogo from '../../../assets/payments/moncash.jpg';
 import natcashLogo from '../../../assets/payments/natcash.jpg';
+import cashLogo from '../../../assets/payments/cash.svg';
 
 /** Moyen de paiement mobile proposé au joueur (MonCash, NatCash…). `key` : identifiant gardé dans l'URL (?moyen=). */
 export type MethodOption = { key: string; label: string };
 
 /** Logos officiels des portefeuilles mobiles ; un moyen sans logo garde une pastille avec son initiale. */
-const LOGOS: Record<string, string> = { moncash: moncashLogo, natcash: natcashLogo };
+const LOGOS: Record<string, string> = { moncash: moncashLogo, natcash: natcashLogo, cash: cashLogo };
 
 /** Moyen choisi pour l'opération en cours, gardé dans l'URL (?moyen=moncash) : le bouton « retour » le défait. */
 export function useChosenMethod(): [string | null, (key: string | null) => void] {
