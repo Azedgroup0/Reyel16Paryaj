@@ -145,6 +145,8 @@ enum AuditAction: string
     case PosStatisticsExported = 'pos.statistics_exported';
     // Compte de point de vente déconnecté par le serveur après inactivité (spec § 14.3, POS partagé).
     case PosIdleLogout = 'pos.idle_logout';
+    // Retrait cash (V2-H13, lot 3) : numéro de pièce verrouillé changé par le Super Admin (code MFA + motif, numéros masqués).
+    case PosIdDocumentChanged = 'pos.id_document_changed';
 
     // Borlette (V2-D09) : boules bloquées et débloquées.
     case LotteryNumberBlocked = 'lottery.number_blocked';

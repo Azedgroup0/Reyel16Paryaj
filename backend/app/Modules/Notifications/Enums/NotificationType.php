@@ -18,6 +18,8 @@ enum NotificationType: string
     case ComplaintReplied = 'complaint_replied';
     // Retrait cash (V2-H13) : une pièce d'identité du joueur a servi pour la première fois à un retrait au guichet.
     case IdDocumentUsed = 'id_document_used';
+    // Retrait cash (V2-H13, lot 3) : numéro d'une pièce changé par le support (Super Admin).
+    case IdDocumentChanged = 'id_document_changed';
 
     /** SMS proposé au joueur (D-15, SE-8) : retrait versé et KYC refusé seulement. */
     public function smsAllowed(): bool

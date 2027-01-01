@@ -2,6 +2,7 @@
 
 use App\Modules\PointOfSale\Http\Controllers\AdminPosAccountController;
 use App\Modules\PointOfSale\Http\Controllers\AdminPosCashSessionController;
+use App\Modules\PointOfSale\Http\Controllers\AdminPosIdDocumentController;
 use App\Modules\PointOfSale\Http\Controllers\AdminPosOperationController;
 use App\Modules\PointOfSale\Http\Controllers\AdminPosOutletController;
 use App\Modules\PointOfSale\Http\Controllers\AdminPosRegisterBlockController;
@@ -77,6 +78,12 @@ Route::middleware([EnsurePosEnabled::class, 'auth:sanctum', 'active', 'mfa'])->p
     Route::get('/statistics', [PosStatisticsController::class, 'global'])->middleware('permission:pos.view'); // V2-H19
     Route::post('/statistics/export', [PosStatisticsController::class, 'exportGlobal'])->middleware(['permission:pos.view', 'throttle:pos-operations']); // Excel (.xlsx), tracé
     Route::get('/alerts', [PosAlertController::class, 'global'])->middleware('permission:pos.view'); // alertes de tous les PDV, lecture seule
+
+    // Retrait cash (V2-H13, lot 3) : pièces verrouillées d'un joueur ; changement d'un numéro par le Super Admin seul
+    // (code MFA du moment + motif, audit pos.id_document_changed, joueur prévenu).
+    Route::get('/players/{user}/id-documents', [AdminPosIdDocumentController::class, 'index'])->whereNumber('user')->middleware('permission:pos.view');
+    Route::put('/players/{user}/id-documents/{type}', [AdminPosIdDocumentController::class, 'update'])->whereNumber('user')
+        ->middleware(['permission:pos.manage', 'throttle:pos-operations', 'idempotent']);
 });
 
 // Espaces Admin PDV et Caissier : comptes des points de vente seulement (404 pour tout autre compte), MFA obligatoire

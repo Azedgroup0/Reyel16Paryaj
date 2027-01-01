@@ -71,6 +71,15 @@ class PlayerNotifier
             'payment', $paymentReference);
     }
 
+    /** Numéro d'une pièce changé par le support (spec § 2.5) : alerte si le joueur ne l'a pas demandé. */
+    public function idDocumentChanged(User $player, string $documentLabel, string $last4): void
+    {
+        $this->send($player, NotificationType::IdDocumentChanged, __('Pièce d\'identité modifiée'),
+            __('Le numéro de votre :document pour les retraits en point de vente a été changé par le support (nouveau numéro ••••:last4). Si vous ne l\'avez pas demandé, contactez le support.', [
+                'document' => $documentLabel, 'last4' => $last4,
+            ]), null, null);
+    }
+
     public function kycApproved(User $player): void
     {
         $this->send($player, NotificationType::KycApproved, __('Identité vérifiée'),
