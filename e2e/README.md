@@ -26,6 +26,15 @@ Ensuite, le test lance les **vraies** commandes du planificateur : `sports-data:
 test peut être rejoué sur un environnement persistant (développement, Staging). La commande est refusée en
 production et avec un vrai fournisseur.
 
+## Parcours du caissier (V2-H23)
+
+`tests/caissier.spec.ts` : connexion caisse avec MFA, ouverture de session (2 000 HTG), dépôt de 750 HTG, lecture
+d'un code de retrait (pièce à vérifier, « Payer le retrait » encore inactif), déconnexion après 15 minutes sans
+activité (horloge du navigateur avancée ; la session de caisse reste ouverte), reconnexion, fermeture équilibrée
+(2 750 HTG). Les données viennent de `php artisan pos:e2e-fixture` (PDV, caisse, caissier avec MFA, client au KYC
+validé, code de retrait), refusée en production. L'environnement testé doit avoir `PDV_ENABLED=true`,
+`PAYMENTS_WITHDRAWALS_ENABLED=true` et une `POS_CODE_KEY` ; la CI les fixe pour le seul job E2E.
+
 ## Lancer
 
 | Variable | Rôle | Défaut |
