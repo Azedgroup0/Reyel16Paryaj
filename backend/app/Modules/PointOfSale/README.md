@@ -92,8 +92,16 @@ Toute nouvelle route du module se déclare dans l'un des deux groupes de `routes
   Plop Plop. Sans middleware `idempotent` (il garderait le code en clair dans `idempotency_keys`). Un compte de PDV est
   refusé deux fois : `EnsurePosAccountScope`, puis le service. Commande `pos:expire-withdrawal-codes` (chaque minute,
   même module coupé) : code expiré sans paiement → `PayoutService::release()`, montant rendu une fois, `cancelled`.
-  Pour la 2e partie b : `PayoutService::markPaidAtCounter()` (retrait en attente → payé, audit, joueur prévenu) ; le
-  paiement doit vérifier, sous verrou, que le code n'a pas expiré.
+- V2-H12, 2e partie b (décidée le 15/12) : paiement au guichet, `PosWithdrawalPayments`.
+  `POST …/registers/{register}/withdrawals` (`code`, `id_last4` : 4 derniers caractères de la pièce, chiffres ou lettres ;
+  montant interdit dans le corps, c'est celui de la demande ; `idempotent`, `throttle:pos-operations`). Lecture du code
+  d'abord (`lookup` : anti-essais, interrupteur, client éligible), puis par `PosOperationGate` : code et retrait relus
+  sous verrou (ni payé, ni expiré, ni annulé : `withdrawal_code_unusable`), validation de l'Admin PDV au-delà du seuil
+  (`withdrawal_approval_required`), jamais payée par l'Admin qui l'a donnée (`withdrawal_payer_is_approver`, décidé le
+  15/12), espèces − (`insufficient_cash`), `PayoutService::markPaidAtCounter()`, puis code marqué payé (caisse,
+  caissier, opération, `id_last4`) par le crochet `$recorded` de la porte, dans la même transaction. Aucun débit du
+  joueur. Reçu sans code ni pièce. Audit `pos.withdrawal` (avec `id_last4`) et `withdrawal.paid`.
+- Demande de validation : un PDV suspendu ou fermé ne décide plus (`outlet_not_active`, refus tracé), 15/12.
 - V2-H20 : journal des opérations au guichet pour le Super Admin, `GET /admin/pos/operations` (`pos.view`, lecture
   seule ; filtres PDV, caisse, caissier, type, référence, dates incluses) : opérations réussies seulement, sans clé
   d'idempotence ni empreinte ; les refus restent dans l'Audit Log. Écrans : `frontend/src/admin/pos/` (section

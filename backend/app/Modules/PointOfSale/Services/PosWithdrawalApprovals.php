@@ -5,6 +5,7 @@ namespace App\Modules\PointOfSale\Services;
 use App\Models\User;
 use App\Modules\Audit\Enums\AuditAction;
 use App\Modules\IdentityAccess\Services\MfaService;
+use App\Modules\PointOfSale\Enums\OutletStatus;
 use App\Modules\PointOfSale\Models\PosAuditEntry;
 use App\Modules\PointOfSale\Models\PosOutlet;
 use App\Modules\PointOfSale\Models\PosRegister;
@@ -197,6 +198,10 @@ class PosWithdrawalApprovals
     {
         if ($approval->status !== PosWithdrawalApproval::PENDING) {
             throw new ApiException('withdrawal_approval_decided', __('Cette demande a déjà été traitée.'), 409);
+        }
+        // PDV suspendu ou fermé : plus aucune décision (même règle que les opérations au guichet, condition 1 du § 5.1).
+        if (PosOutlet::findOrFail($approval->outlet_id)->status !== OutletStatus::Active) {
+            throw new ApiException('outlet_not_active', __('Ce point de vente n\'est pas ouvert.'), 409);
         }
         if ($this->involves($admin, $approval)) {
             throw new ApiException('withdrawal_approval_own', __('Vous ne pouvez pas décider d\'un retrait que vous avez demandé ou lu vous-même au guichet.'), 403);

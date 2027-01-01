@@ -66,13 +66,28 @@ export type PosDepositReceipt = {
   replayed: boolean;
 };
 
+/** Reçu d'un retrait payé au guichet (V2-H12, 2e partie b) : jamais le code, la pièce ni le solde du client. */
+export type PosWithdrawalReceipt = Omit<PosDepositReceipt, 'type'> & {
+  type: 'withdrawal';
+  withdrawal_reference: string;
+};
+
 /** Retrait lu au guichet (V2-H12, spec § 2.5) : ce que le caissier compare à la pièce présentée. */
 export type PosWithdrawalCheck = {
   reference: string;
   amount_minor: number;
   currency: string;
   customer: { full_name: string; birth_date: string | null };
-  document: { type: string; label: string };
+  document: {
+    type: string;
+    label: string;
+    /** 1re utilisation de ce type de pièce pour un retrait : case « Nom et date de naissance vérifiés » obligatoire. */
+    first_use: boolean;
+    /** Pièce choisie pour ce retrait différente de celle de la vérification d'identité (KYC). */
+    differs_from_kyc: boolean;
+    /** Numéro donné par le joueur à la demande, comparé par le serveur (faux pour un code plus ancien). */
+    number_required: boolean;
+  };
   expires_at: string;
   /** Au-delà du seuil du Super Admin, l'Admin du PDV valide le paiement. */
   approval_required: boolean;
@@ -201,6 +216,19 @@ export function useWithdrawalCodeLookup(outletId: string, registerId: string) {
   return useMutation({
     mutationFn: async (code: string) =>
       (await api<Envelope<PosWithdrawalCheck>>(`${registerPath(outletId, registerId)}/withdrawal-codes/lookup`, { method: 'POST', body: { code } })).data,
+  });
+}
+
+/**
+ * Paiement d'un retrait (V2-H12, 2e partie b) : code + numéro complet de la pièce (V2-H13). Le montant vient de la demande
+ * du joueur, jamais du guichet. Une clé d'idempotence par intention, gardée tant que l'issue n'est pas connue.
+ */
+export function usePayWithdrawal(outletId: string, registerId: string) {
+  return useMutation({
+    mutationFn: async (input: { code: string; idNumber: string; identityChecked: boolean; idempotencyKey: string }) =>
+      (await api<Envelope<PosWithdrawalReceipt>>(`${registerPath(outletId, registerId)}/withdrawals`, {
+        method: 'POST', body: { code: input.code, id_number: input.idNumber, identity_checked: input.identityChecked }, idempotencyKey: input.idempotencyKey,
+      })).data,
   });
 }
 

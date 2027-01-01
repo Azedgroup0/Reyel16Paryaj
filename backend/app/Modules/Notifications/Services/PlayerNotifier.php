@@ -63,6 +63,14 @@ class PlayerNotifier
             ]), 'payment', $paymentReference);
     }
 
+    /** Première utilisation d'un type de pièce pour un retrait cash (spec § 2.5) : alerte si ce n'est pas le joueur. */
+    public function idDocumentFirstUsed(User $player, string $documentLabel, string $paymentReference): void
+    {
+        $this->send($player, NotificationType::IdDocumentUsed, __('Pièce d\'identité utilisée'),
+            __('Votre :document vient d\'être utilisé pour un retrait en point de vente. Si ce n\'est pas vous, contactez le support.', ['document' => $documentLabel]),
+            'payment', $paymentReference);
+    }
+
     public function kycApproved(User $player): void
     {
         $this->send($player, NotificationType::KycApproved, __('Identité vérifiée'),
