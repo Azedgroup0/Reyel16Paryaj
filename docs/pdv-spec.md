@@ -139,9 +139,10 @@ Le retrait au comptoir est **toujours initié par le joueur** depuis son compte.
 
 1. Le joueur se connecte à son compte, ouvre **Retrait** et choisit parmi trois boutons : **MonCash**, **NatCash** ou **Cash** (retrait en point de vente).
 2. **Dès le choix de « Cash », le KYC est vérifié**, avant toute autre saisie :
-   - pas de KYC : le formulaire KYC s'ouvre **dans le parcours de retrait** (type de pièce, photos, selfie) ; le joueur voit ensuite « Vérification en cours : vous pourrez retirer dès que votre identité est validée », et reçoit une notification à la validation ;
-   - KYC en cours : même message, rien n'est redemandé ;
-   - KYC refusé : motif du refus et bouton « Renvoyer mes documents ».
+   - pas de KYC : message « Vérification d'identité requise » et lien **« Vérifier mon identité »** vers la page de vérification existante (type de pièce, photos, selfie) ; le joueur reçoit une notification à la validation ;
+   - KYC en cours : message « Vérification en cours : vous pourrez retirer dès que votre identité est validée », avec un lien vers son dossier ; rien n'est redemandé ;
+   - KYC refusé : motif du refus et lien « Renvoyer mes documents ».
+   *Précisé le 02/01 (écran V2-H13 codé) : le formulaire KYC n'est pas ouvert dans le parcours de retrait, le joueur va sur la page de vérification par un lien ; l'ouvrir sur place reste une amélioration possible.*
    Aucun retrait n'est possible avant la validation du KYC.
 3. Le joueur choisit le **PDV** où il va se présenter (liste des PDV actifs).
 4. Il indique le **montant**.
@@ -164,7 +165,7 @@ Le retrait au comptoir est **toujours initié par le joueur** depuis son compte.
 - **Changement d'un numéro verrouillé** (passeport renouvelé, carte perdue) : **seul le Super Admin**, pour un type précis, avec un motif obligatoire ; enregistré dans l'Audit Log (numéros masqués), et le joueur reçoit une notification. Jamais au comptoir.
 - *Option non retenue pour l'instant* : validation par l'Admin PDV à la 1re utilisation d'un type différent de celui du KYC (à activer si une fraude au guichet est constatée).
 - **Numéro faux au guichet** : après **3 numéros faux** sur un même code, ce code est bloqué ; le joueur annule et refait une demande. Chaque essai faux est enregistré dans l'Audit Log (4 derniers caractères seulement).
-- **KYC validé obligatoire** : sans KYC validé, le joueur ne peut pas créer de demande de retrait (règle existante, jamais contournée). Le KYC est demandé dans le parcours de retrait (étape 2).
+- **KYC validé obligatoire** : sans KYC validé, le joueur ne peut pas créer de demande de retrait (règle existante, jamais contournée). Le KYC est demandé dès le choix de « Cash », avec un lien vers la page de vérification (étape 2).
 - **Traçabilité** : le type de pièce et les 4 derniers caractères du numéro sont enregistrés avec le retrait et dans l'Audit Log. Le numéro complet n'est jamais stocké en clair (empreinte seulement).
 - Après plusieurs codes faux saisis à une même caisse, la caisse est bloquée temporairement et une alerte part vers l'Admin PDV.
   - **Levée par l'Admin PDV (décidée par Benginio le 09/12, à valider par Rubly) :** pendant le blocage (15 minutes), l'Admin du PDV peut le lever depuis ses alertes, avec un **code MFA du moment** (pas celui de la connexion : anti-rejeu, échecs comptés) et un **motif obligatoire**, au plus **3 fois par caisse et par jour** (heure d'Haïti), et **jamais sur un blocage causé par ses propres saisies**. La levée est enregistrée dans l'Audit Log ; la saisie reprend avec une série complète de 5 essais. S'il n'est pas là, le caissier attend la fin du blocage. Le logiciel ne peut pas vérifier que l'Admin est sur place : c'est une consigne de travail.
@@ -176,7 +177,7 @@ Le retrait au comptoir est **toujours initié par le joueur** depuis son compte.
 
 **Intégration au circuit de retrait existant :** le retrait en point de vente est un **nouveau mode de versement** du circuit de retrait des joueurs (`payment_transactions`), à côté des modes existants. Il est versé au guichet au lieu d'être versé automatiquement, et les modes existants ne changent pas. Il réutilise les règles existantes : KYC obligatoire, plafond sur 24 heures, un seul retrait en cours, annulation par le joueur, Audit Log. Aucun deuxième système de retrait n'est créé. Ce module est partagé avec Rubly : l'ajout est proposé à part avant d'être codé.
 Depuis le 13/11, les retraits en ligne sont versés automatiquement, sans validation de la Finance. Au guichet, seule la validation de l'Admin PDV au-delà du seuil s'applique (§ 2.4).
-**Écran joueur :** décidé le 23/12 par Benginio (Rubly ayant quitté le projet) : le bouton **Cash** est ajouté à la carte Retrait existante, à côté de MonCash et NatCash, et le formulaire KYC existant est réutilisé dans le parcours. Réalisé par Benginio (V2-H13), relu par Vaillant.
+**Écran joueur :** décidé le 23/12 par Benginio (Rubly ayant quitté le projet) : le bouton **Cash** est ajouté à la carte Retrait existante, à côté de MonCash et NatCash, et la page de vérification d'identité existante est réutilisée (lien depuis le parcours). Réalisé par Benginio (V2-H13), relu par Vaillant.
 
 ### 2.6. Dépôt au guichet : précisions V2-H11 (décidé)
 - **Recherche du compte** par téléphone exact (normalisé : `3412-3456` = `+509 34 12 34 56`), jamais une partie du numéro. Elle exige les mêmes conditions que le dépôt (§ 5.1, sans le montant) et passe par la limite de débit. Chaque recherche est tracée (`pos.customer_lookup`, téléphone masqué), visible de l'Admin PDV.
