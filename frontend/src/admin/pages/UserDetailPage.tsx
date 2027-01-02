@@ -13,6 +13,7 @@ import { parseStakeMinor, sanitizeStake } from '../../features/betting/slip/stak
 import { moneySetting, usePlatformSettings } from '../api/settings';
 import { ROLE_LABELS, useAdjustUserWallet, useAdminUser, useAdminUserWallet, useChangeUserStatus, useSetStakeLimit, type AdminUser } from '../api/users';
 import { initials } from '../roles';
+import { PlayerIdDocumentsPanel } from '../pos/PlayerIdDocumentsPanel';
 import { PageHeader } from '../components/PageHeader';
 import { RolesForm } from '../components/RolesForm';
 import { StatusBadge } from '../components/StatusBadge';
@@ -60,6 +61,7 @@ export function UserDetailPage() {
           <RolesForm user={u} />
           {!u.is_admin && <StakeLimitPanel user={u} />}
           {!u.is_admin && <WalletPanel user={u} />}
+          {!u.is_admin && <PlayerIdDocumentsPanel userId={u.id} />}
         </div>
       )}
     </section>

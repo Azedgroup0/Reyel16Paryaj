@@ -186,6 +186,10 @@ class PermissionMatrixTest extends TestCase
         'Points de vente — statistiques : consulter' => ['GET api/v1/admin/pos/statistics', 'POST api/v1/admin/pos/statistics/export'],
         // Alertes de tous les PDV, lecture seule (décidé le 10/12).
         'Points de vente — alertes : consulter' => ['GET api/v1/admin/pos/alerts'],
+        // Retrait cash, lot 3 (V2-H13) : pièces verrouillées d'un joueur ; changement d'un numéro (motif + code MFA).
+        'Points de vente — pièces du retrait Cash : consulter / changer un numéro' => [
+            'GET api/v1/admin/pos/players/{user}/id-documents', 'PUT api/v1/admin/pos/players/{user}/id-documents/{type}',
+        ],
         'Limites jeu responsable' => ['GET api/v1/admin/users/{user}/responsible-gaming', 'POST api/v1/admin/users/{user}/responsible-gaming/reopen'],
         'Alertes AML — consulter / traiter' => [
             'GET api/v1/admin/aml/alerts', 'GET api/v1/admin/aml/alerts/{alert}', 'POST api/v1/admin/aml/alerts/{alert}/review',
@@ -594,6 +598,15 @@ class PermissionMatrixTest extends TestCase
         config(['pos.enabled' => true]);
 
         $this->assertAccess('GET', 'pos/alerts', [self::SUPER_ADMIN, self::COMPLIANCE, self::RISK]);
+    }
+
+    /** Pièces du retrait Cash (V2-H13, lot 3) : lecture pour pos.view ; changement d'un numéro par le Super Admin seul. */
+    public function test_row_pos_id_documents_are_changed_by_the_super_admin_only(): void
+    {
+        config(['pos.enabled' => true]);
+
+        $this->assertAccess('GET', 'pos/players/'.self::MISSING.'/id-documents', [self::SUPER_ADMIN, self::COMPLIANCE, self::RISK]);
+        $this->assertAccess('PUT', 'pos/players/'.self::MISSING.'/id-documents/passport', [self::SUPER_ADMIN]);
     }
 
     /** risk.manage (Risk & Fraud, V2-G03) : seulement les plafonds du groupe Risque, versionnés et audités comme les autres. */

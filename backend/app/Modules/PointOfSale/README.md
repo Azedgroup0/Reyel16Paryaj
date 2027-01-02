@@ -111,6 +111,11 @@ Toute nouvelle route du module se déclare dans l'un des deux groupes de `routes
   `outlet_id` : le PDV est celui de l'URL). Dates des listes (opérations, sessions, audit) : le jour de fin est inclus
   en entier (`Support\DayRange`) ; auparavant, sessions et audit s'arrêtaient à minuit. Écrans de l'Admin PDV :
   `frontend/src/features/pos/admin/` (« Gérer ce point de vente »).
+- Retrait cash, lot 3 (V2-H13, spec § 2.5) : changement d'un numéro de pièce verrouillé par le Super Admin seul.
+  `GET /admin/pos/players/{user}/id-documents` (`pos.view`, type et 4 derniers caractères) et
+  `PUT /admin/pos/players/{user}/id-documents/{type}` (`pos.manage`, `id_number`, motif, code MFA du moment) :
+  `PosIdDocuments::replace` ; audit `pos.id_document_changed` (numéros masqués), notification `id_document_changed`.
+  Un code déjà demandé avec l'ancien numéro est refusé au guichet (`id_document_locked`). Sans migration.
 
 ## Paramètres
 

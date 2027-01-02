@@ -413,4 +413,9 @@ Plan complet, étape par étape : [ops/mise-en-production-pdv.md](ops/mise-en-pr
   transaction (crochet ajouté à `PosOperationGate`, sans effet sur le dépôt). Réimpression du reçu : plus tard. Corrigé
   au passage : un Admin de PDV suspendu pouvait encore décider d'une demande de validation. La demande expirée encore
   affichée « en attente » chez le caissier était déjà corrigée par #426 (`still_valid`).
+- **01/01** — Retrait cash, lot 3 (branche `feature/pdv-h13-changer-piece`, partie du lot 2), décidé par Benginio
+  (option A) : le Super Admin change un numéro de pièce verrouillé depuis la fiche du joueur (« Pièces pour le retrait
+  Cash »), avec le nouveau numéro complet, un motif et un code MFA du moment. Audit avec numéros masqués, joueur prévenu,
+  ancien numéro refusé ensuite. Sans migration ; 2 lignes ajoutées dans `UserDetailPage.tsx` (écran de Rubly), accord
+  de Benginio.
 
