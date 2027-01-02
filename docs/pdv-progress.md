@@ -94,7 +94,7 @@ Benginio garde ce qui touche à l'argent, au serveur et aux secrets. **Chacun re
 | V2-H10 | Règle d'autorisation § 5.1, idempotence, verrous | H07, H09 | #408 | ✅ Fusionnée |
 | V2-H11 | Dépôt au guichet | H10 | #409 | ✅ Fusionnée |
 | V2-H12 | Retrait en point de vente par code (§ 2.4, § 2.5) | H10 | #414, #421, #422, #426 | 🔄 2e partie a fusionnée : codes, lecture au guichet, anti-essais, écran Retrait, levée du blocage par l'Admin PDV, validation au-delà du seuil. **Reste** : 1re partie (circuit de retrait de Rubly, accord attendu), puis 2e partie b (« Payer le retrait ») |
-| V2-H13 | Écran joueur « Retrait en point de vente » | H12, décision avec Rubly | | ⏳ Bloquée (H12 1re partie) |
+| V2-H13 | Écran joueur « Retrait en point de vente » (bouton Cash, pièce choisie, numéro verrouillé par type, code visible, KYC vérifié dès « Cash ») | H12 | | 🔍 Codé (spec § 2.5) : #438 demande, #464 guichet, #465 Super Admin, #463 écran joueur ; en relecture par Vaillant |
 | V2-H14 | Adaptation du module des paris (vente au nom d'un PDV) | H10, accord de Rubly | #416 (note, ouverte) | ⏳ Bloquée : cœur de l'argent, Staging + relecteur externe + accord écrit du propriétaire |
 | V2-H15 | Pari au guichet, QR code | H14 | | ⏳ Bloquée (H14) |
 | V2-H16 | Impression navigateur : 80 mm, POS H10 58 mm, A4 | H15 | #413 | 🔄 1re partie fusionnée (reçu de dépôt, ticket de test) ; tickets de pari après H15 |
@@ -398,3 +398,12 @@ Plan complet, étape par étape : [ops/mise-en-production-pdv.md](ops/mise-en-pr
   (demande devenue sans objet signalée au caissier, refus de l'Admin tracés `pos.admin_action_refused`, champ MFA).
   Toutes fusionnées dans `develop` après une CI verte, par Benginio, Rubly étant indisponible.
 
+- **23/12** — Retrait en point de vente, parcours révisé par Benginio (spec § 2.4 et § 2.5) : bouton **Cash** à côté de
+  MonCash et NatCash ; KYC vérifié dès ce choix (formulaire KYC dans le parcours, aucun retrait avant validation) ;
+  PDV, montant, puis **pièce choisie par le joueur** (passeport, permis, CIN ; celle du KYC présélectionnée ; pas de NIF)
+  et son numéro ; **code visible dans « Mes retraits »** (stocké chiffré) ; au guichet, le caissier **saisit le numéro
+  complet**, comparé par le serveur (3 essais faux : code bloqué) ; **numéro verrouillé par type de pièce** après le premier
+  retrait payé avec ce type (les trois types restent au choix ; 1re utilisation d'un type : case « nom et date de
+  naissance vérifiés » obligatoire au guichet et notification au joueur), changement par le Super Admin seulement
+  (motif, audit). Lots : 0 spec, 1 demande (#438), 2 guichet, 3 Super Admin,
+  4 écran joueur V2-H13.

@@ -97,7 +97,7 @@ Chaque caisse a un solde d'espèces distinct des portefeuilles clients et des re
 | Situation | Vérification |
 |---|---|
 | Dépôt | Recherche du compte par téléphone ou identifiant, affichage du nom, confirmation par le client |
-| Retrait | **Code de retrait** créé par le joueur depuis son compte **et** pièce d'identité **du type validé dans son KYC**, avec nom et date de naissance identiques à son compte (voir § 2.5) |
+| Retrait | **Code de retrait** créé par le joueur depuis son compte **et** pièce d'identité **choisie par le joueur à la demande** (passeport, permis de conduire ou CIN), dont le caissier **saisit le numéro complet** : il doit être celui indiqué par le joueur. Nom et date de naissance identiques au compte (voir § 2.5, décidé le 23/12) |
 | Retrait au-delà d'un seuil | Validation par l'Admin PDV |
 | Pari sans compte | Mise maximale par ticket |
 | Gain au porteur au-delà d'un seuil | Pièce d'identité exigée, type et numéro enregistrés |
@@ -123,6 +123,7 @@ Chaque caisse a un solde d'espèces distinct des portefeuilles clients et des re
 - Une nouvelle valeur s'applique aux opérations et sessions **suivantes**. Elle ne change pas une opération déjà faite ni une session déjà fermée. Un nouveau délai de réclamation s'applique aux tickets créés après le changement.
 
 **Confidentialité :** on enregistre seulement le type et le numéro de la pièce d'identité, partiellement masqués dans l'Audit Log. On ne stocke ni photo, ni code de retrait en clair, ni secret.
+- **Retrait en point de vente (23/12) :** le numéro de la pièce n'est jamais stocké en clair : une empreinte (hash) pour la comparaison, et les 4 derniers caractères pour l'affichage masqué. Le code de retrait est stocké **chiffré** (clé de l'application) pour que le joueur puisse le revoir dans sa liste de retraits ; il n'est jamais montré à un administrateur, à un caissier, ni écrit dans un journal.
 
 **Conformité :** les avis juridiques AGJ-2, AGJ-3 et PVJ-1 sont obtenus (D-22). L'âge minimum est fixé à **18 ans**. Les seuils d'identification, les plafonds et les obligations de déclaration doivent respecter ces avis. Si une valeur de ce document les contredit, c'est l'avis qui s'applique. Demande ces valeurs à Benginio ou à Rubly si tu ne les trouves pas dans le projet.
 
@@ -134,23 +135,38 @@ Le retrait au comptoir est **toujours initié par le joueur** depuis son compte.
 
 **Parcours :**
 
-1. Le joueur se connecte à son compte et choisit **« Retrait en point de vente »**.
-2. Il indique le **montant** et le **PDV** où il va se présenter (liste des PDV actifs). Le système lui indique la **pièce à présenter** : celle **validée dans son KYC** (par exemple sa CIN ou son passeport). Le joueur ne choisit pas la pièce au moment du retrait.
-3. Le système **débite le montant** de son portefeuille, comme pour un retrait en ligne (écriture `withdrawal` du ledger existant), et lui affiche un **code de retrait**. Pour le joueur, ce montant apparaît comme « bloqué pour un retrait en point de vente ».
-4. Au comptoir, le joueur donne le code et présente sa pièce d'identité.
-5. Le caissier saisit le code. Le système affiche : **nom complet** et **date de naissance** du joueur, **type de pièce validé dans son KYC**, et montant.
-6. Le caissier vérifie que la pièce présentée est du bon type, que le nom et la date de naissance correspondent, et que la photo correspond à la personne. Il **saisit les 4 derniers chiffres** du numéro de la pièce présentée, puis confirme.
-7. Le système marque le retrait comme **payé**, avec la caisse, le caissier, l'heure et les 4 chiffres saisis. Aucun nouveau débit : le montant a été débité à l'étape 3. Le caissier remet les espèces (sortie du tiroir) et imprime le reçu. Le joueur reçoit une notification dans son compte (dès que les notifications V2-E04 sont en place).
+**Parcours révisé le 23/12 (décision de Benginio) :**
+
+1. Le joueur se connecte à son compte, ouvre **Retrait** et choisit parmi trois boutons : **MonCash**, **NatCash** ou **Cash** (retrait en point de vente).
+2. **Dès le choix de « Cash », le KYC est vérifié**, avant toute autre saisie :
+   - pas de KYC : message « Vérification d'identité requise » et lien **« Vérifier mon identité »** vers la page de vérification existante (type de pièce, photos, selfie) ; le joueur reçoit une notification à la validation ;
+   - KYC en cours : message « Vérification en cours : vous pourrez retirer dès que votre identité est validée », avec un lien vers son dossier ; rien n'est redemandé ;
+   - KYC refusé : motif du refus et lien « Renvoyer mes documents ».
+   *Précisé le 02/01 (écran V2-H13 codé) : le formulaire KYC n'est pas ouvert dans le parcours de retrait, le joueur va sur la page de vérification par un lien ; l'ouvrir sur place reste une amélioration possible.*
+   Aucun retrait n'est possible avant la validation du KYC.
+3. Le joueur choisit le **PDV** où il va se présenter (liste des PDV actifs).
+4. Il indique le **montant**.
+5. Il choisit la **pièce** avec laquelle il retirera l'argent : **passeport**, **permis de conduire** ou **carte d'identification nationale (CIN)**. La pièce de son KYC est présélectionnée ; il peut en choisir une autre parmi les trois. Le NIF n'est pas proposé (pas de photo). Il saisit le **numéro** de la pièce choisie ; si un numéro est déjà verrouillé pour ce type de pièce, il est rempli d'office et masqué (« Passeport ••••1234 ») et ne peut pas être changé.
+6. Le système **débite le montant** de son portefeuille, comme pour un retrait en ligne (écriture `withdrawal` du ledger existant), et lui affiche un **code de retrait**. Le code **reste visible dans « Mes retraits »** tant que le retrait n'est pas payé, expiré ou annulé, avec le PDV, l'expiration et la pièce (numéro masqué). Pour le joueur, ce montant apparaît comme « bloqué pour un retrait en point de vente ».
+7. Au comptoir, le joueur donne le code et présente la pièce choisie.
+8. Le caissier saisit le code. Le système affiche : **nom complet** et **date de naissance** du joueur, **type de pièce attendu** (celle choisie à la demande), montant, et deux mentions quand elles s'appliquent : **« 1re utilisation de cette pièce »** (aucun numéro encore verrouillé pour ce type) et **« pièce différente de celle du KYC »** (contrôle renforcé : nom et date de naissance vérifiés avec soin).
+9. Le caissier vérifie que la pièce présentée est du type attendu, que le nom et la date de naissance correspondent au compte, et que la photo correspond à la personne. Il **saisit le numéro complet** de la pièce présentée ; le serveur le compare avec le numéro indiqué par le joueur (sans tenir compte des espaces, tirets et majuscules), puis le caissier confirme. **À la 1re utilisation d'une pièce**, il doit en plus **cocher « Nom et date de naissance vérifiés »** pour pouvoir payer ; la case cochée est enregistrée dans l'Audit Log.
+10. Le système marque le retrait comme **payé**, avec la caisse, le caissier, l'heure et les 4 derniers caractères du numéro. Aucun nouveau débit : le montant a été débité à l'étape 6. Le caissier remet les espèces (sortie du tiroir) et imprime le reçu. Le joueur reçoit une notification dans son compte (dès que les notifications V2-E04 sont en place).
 
 **Règles :**
 - Le montant débité à la demande ne peut plus être parié ni retiré ailleurs. S'il n'est pas payé, il est **rendu** au portefeuille par une écriture de remboursement (jamais par une suppression).
-- Le code est **unique, aléatoire, à usage unique**, stocké sous forme de hash, et valable **uniquement dans le PDV choisi**.
+- Le code est **unique, aléatoire, à usage unique**, et valable **uniquement dans le PDV choisi**. Il est vérifié par son empreinte (hash) et gardé aussi **chiffré**, pour que le joueur seul le revoie dans sa liste tant que le retrait est en attente (23/12).
 - Le code **expire** après la durée fixée par le Super Admin (24 heures par défaut). À l'expiration, le montant est rendu au portefeuille.
 - Le joueur peut **annuler** sa demande depuis son compte tant qu'elle n'est pas payée. Le montant est rendu au portefeuille.
 - Le **montant est fixé** par la demande. Le caissier ne peut pas le modifier.
-- **Le code seul ne suffit pas** : la pièce présentée doit être du **type validé dans le KYC**, au même nom et à la même date de naissance que le compte.
-- **KYC validé obligatoire** : sans KYC validé, le joueur ne peut pas créer de demande de retrait (règle existante). Pour utiliser une autre pièce, il doit d'abord la faire valider dans son KYC, jamais au comptoir.
-- **Traçabilité** : les 4 derniers chiffres saisis par le caissier sont enregistrés avec le retrait et dans l'Audit Log. Le numéro complet n'est jamais stocké.
+- **Le code seul ne suffit pas** : la pièce présentée doit être du **type choisi à la demande**, porter **le numéro indiqué par le joueur**, au même nom et à la même date de naissance que le compte.
+- **Numéro verrouillé par type de pièce (23/12)** : les trois types (passeport, permis de conduire, CIN) restent toujours au choix. Pour **chaque type**, le numéro du **premier retrait cash payé** avec ce type est enregistré sur le compte (au plus un numéro par type, donc trois au plus). Ensuite, pour ce type, le numéro est rempli d'office et masqué ; un **autre numéro du même type est refusé par le serveur dès la demande** (« Contactez le support »). Un retrait annulé ou expiré ne verrouille rien.
+- **1re utilisation d'un type de pièce** : contrôle renforcé au guichet (étapes 8 et 9 : mention et case « Nom et date de naissance vérifiés » obligatoire), et **notification au joueur** (« Votre permis de conduire vient d'être utilisé pour un retrait. Si ce n'est pas vous, contactez le support. »). Raison : pour un type jamais utilisé, le numéro ne prouve rien ; c'est le nom et la date de naissance du document, comparés au compte, qui arrêtent un compte volé.
+- **Changement d'un numéro verrouillé** (passeport renouvelé, carte perdue) : **seul le Super Admin**, pour un type précis, avec un motif obligatoire ; enregistré dans l'Audit Log (numéros masqués), et le joueur reçoit une notification. Jamais au comptoir.
+- *Option non retenue pour l'instant* : validation par l'Admin PDV à la 1re utilisation d'un type différent de celui du KYC (à activer si une fraude au guichet est constatée).
+- **Numéro faux au guichet** : après **3 numéros faux** sur un même code, ce code est bloqué ; le joueur annule et refait une demande. Chaque essai faux est enregistré dans l'Audit Log (4 derniers caractères seulement).
+- **KYC validé obligatoire** : sans KYC validé, le joueur ne peut pas créer de demande de retrait (règle existante, jamais contournée). Le KYC est demandé dès le choix de « Cash », avec un lien vers la page de vérification (étape 2).
+- **Traçabilité** : le type de pièce et les 4 derniers caractères du numéro sont enregistrés avec le retrait et dans l'Audit Log. Le numéro complet n'est jamais stocké en clair (empreinte seulement).
 - Après plusieurs codes faux saisis à une même caisse, la caisse est bloquée temporairement et une alerte part vers l'Admin PDV.
   - **Levée par l'Admin PDV (décidée par Benginio le 09/12, à valider par Rubly) :** pendant le blocage (15 minutes), l'Admin du PDV peut le lever depuis ses alertes, avec un **code MFA du moment** (pas celui de la connexion : anti-rejeu, échecs comptés) et un **motif obligatoire**, au plus **3 fois par caisse et par jour** (heure d'Haïti), et **jamais sur un blocage causé par ses propres saisies**. La levée est enregistrée dans l'Audit Log ; la saisie reprend avec une série complète de 5 essais. S'il n'est pas là, le caissier attend la fin du blocage. Le logiciel ne peut pas vérifier que l'Admin est sur place : c'est une consigne de travail.
 - Les règles habituelles s'appliquent : permission « Retrait », seuil de validation par l'Admin PDV, espèces suffisantes dans le tiroir, reçu, Audit Log.
@@ -161,7 +177,7 @@ Le retrait au comptoir est **toujours initié par le joueur** depuis son compte.
 
 **Intégration au circuit de retrait existant :** le retrait en point de vente est un **nouveau mode de versement** du circuit de retrait des joueurs (`payment_transactions`), à côté des modes existants. Il est versé au guichet au lieu d'être versé automatiquement, et les modes existants ne changent pas. Il réutilise les règles existantes : KYC obligatoire, plafond sur 24 heures, un seul retrait en cours, annulation par le joueur, Audit Log. Aucun deuxième système de retrait n'est créé. Ce module est partagé avec Rubly : l'ajout est proposé à part avant d'être codé.
 Depuis le 13/11, les retraits en ligne sont versés automatiquement, sans validation de la Finance. Au guichet, seule la validation de l'Admin PDV au-delà du seuil s'applique (§ 2.4).
-**Écran joueur :** l'écran « Retrait en point de vente » se trouve dans l'espace joueur, dont les écrans de retrait sont de Rubly. Qui le réalise est à décider avec lui.
+**Écran joueur :** décidé le 23/12 par Benginio (Rubly ayant quitté le projet) : le bouton **Cash** est ajouté à la carte Retrait existante, à côté de MonCash et NatCash, et la page de vérification d'identité existante est réutilisée (lien depuis le parcours). Réalisé par Benginio (V2-H13), relu par Vaillant.
 
 ### 2.6. Dépôt au guichet : précisions V2-H11 (décidé)
 - **Recherche du compte** par téléphone exact (normalisé : `3412-3456` = `+509 34 12 34 56`), jamais une partie du numéro. Elle exige les mêmes conditions que le dépôt (§ 5.1, sans le montant) et passe par la limite de débit. Chaque recherche est tracée (`pos.customer_lookup`, téléphone masqué), visible de l'Admin PDV.
